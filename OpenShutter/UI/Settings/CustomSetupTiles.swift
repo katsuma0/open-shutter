@@ -31,6 +31,8 @@ private struct SetupSlotTile: View {
     @State private var savedBeat: Task<Void, Never>?
     /// Clear asks once: a tap arms it for a few seconds, and only a tap while it is armed clears.
     @State private var armedClear: Task<Void, Never>?
+    /// Save here over a full slot asks once the same way, since the setup it replaces may have taken a while to set.
+    @State private var armedReplace: Task<Void, Never>?
 
     /// Room for a name that still leaves "C1 · " and the name readable in a menu row.
     private static let maxNameLength = 30
@@ -54,8 +56,8 @@ private struct SetupSlotTile: View {
         .accessibilityValue(setup.map { "\(name). \($0.summary)" } ?? "Empty")
         .accessibilityHint(isOpen ? "Hides use and save." : "Shows use and save.")
         .settingsRevealFocus(item)
-        // The picker's steps, for VoiceOver's actions rotor too. Clear acts at once here: choosing it from the rotor
-        // is already deliberate.
+        // The picker's steps, for VoiceOver's actions rotor too. Save here and Clear act at once here: choosing one
+        // from the rotor is already deliberate.
         .accessibilityActions {
             if setup != nil {
                 Button("Use") { use() }
@@ -81,17 +83,17 @@ private struct SetupSlotTile: View {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
                                 useButton
-                                saveButton(role: .standard)
+                                replaceButton
                                 clearButton
                             }
                             VStack(spacing: 8) {
                                 useButton
-                                saveButton(role: .standard)
+                                replaceButton
                                 clearButton
                             }
                         }
                     } else {
-                        saveButton(role: .prominent)
+                        saveButton
                     }
                 }
                 .onDisappear(perform: endBeats)
@@ -129,9 +131,19 @@ private struct SetupSlotTile: View {
         SettingsPanelButton("Use", role: .prominent, action: use)
     }
 
-    /// Prominent alone in an empty slot's picker, plain beside Use in a full one's.
-    private func saveButton(role: SettingsPanelButton.Role) -> some View {
-        SettingsPanelButton(savedBeat == nil ? "Save here" : "Saved", role: role, action: save)
+    /// Alone in an empty slot's picker, where saving loses nothing, so it saves on the first tap.
+    private var saveButton: some View {
+        SettingsPanelButton(savedBeat == nil ? "Save here" : "Saved", role: .prominent, action: save)
+    }
+
+    /// Save here beside Use in a full slot's picker. White until it is armed, then the question in red, measured for
+    /// the question as Clear is.
+    private var replaceButton: some View {
+        let armed = armedReplace != nil
+        let title = armed ? "Replace \(code)?" : savedBeat == nil ? "Save here" : "Saved"
+        return SettingsPanelButton(title, role: armed ? .destructive : .standard, reserving: "Replace \(code)?",
+                                   action: tapReplace)
+            .accessibilityHint(armed ? "" : "Asks before it replaces.")
     }
 
     /// White until it is armed, then the question in red. Measured for the question, so the row never drops to a
@@ -152,6 +164,7 @@ private struct SetupSlotTile: View {
     /// Saves the camera as it is now into the slot, which keeps its name, and says Saved on the button for a moment.
     private func save() {
         disarmClear()
+        disarmReplace()
         SetupActions.save(model: model, slot: slot)
         savedBeat?.cancel()
         savedBeat = Task { @MainActor in
@@ -168,6 +181,7 @@ private struct SetupSlotTile: View {
             clear()
             return
         }
+        disarmReplace()
         Haptics.tick()
         armedClear = Task { @MainActor in
             try? await Task.sleep(for: .seconds(3))
@@ -176,6 +190,26 @@ private struct SetupSlotTile: View {
         }
         // VoiceOver stays on the button, which doesn't read out its new words by itself.
         AccessibilityNotification.Announcement("Clear \(code)?").post()
+    }
+
+    /// The full slot's Save here: the first tap turns it into "Replace C1?" for three seconds, and only a tap then
+    /// saves over the setup.
+    private func tapReplace() {
+        guard armedReplace == nil else {
+            save()
+            return
+        }
+        // A tap during Saved asks again rather than saving twice.
+        savedBeat?.cancel()
+        savedBeat = nil
+        disarmClear()
+        Haptics.tick()
+        armedReplace = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            armedReplace = nil
+        }
+        AccessibilityNotification.Announcement("Replace \(code)?").post()
     }
 
     private func clear() {
@@ -206,11 +240,17 @@ private struct SetupSlotTile: View {
         armedClear = nil
     }
 
+    private func disarmReplace() {
+        armedReplace?.cancel()
+        armedReplace = nil
+    }
+
     /// The picker has gone, and its beats with it, so it opens next time on Save here and Clear.
     private func endBeats() {
         savedBeat?.cancel()
         savedBeat = nil
         disarmClear()
+        disarmReplace()
     }
 }
 
