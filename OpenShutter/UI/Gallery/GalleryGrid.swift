@@ -13,8 +13,9 @@ struct GalleryGrid: View {
     /// The asset to keep in view, so the zoom back from the viewer lands on its cell. Only read here: the grid moves
     /// the least it can to show that cell, and never writes a position back.
     @Binding var scrollID: String?
-    /// The month of the row at the top of the screen, for the title while the grid scrolls; nil hides it.
-    @Binding var month: String?
+    /// The first day of the month of the row at the top of the screen, for the title while the grid scrolls; nil
+    /// hides it.
+    @Binding var month: Date?
     /// Counts taps on the title. Each one takes the grid back to the newest photo, where it opens.
     let newestTaps: Int
     /// While on, a tap ticks a cell instead of opening it.
@@ -51,6 +52,7 @@ struct GalleryGrid: View {
         // A row and the gap under it, which turns how far the grid has scrolled into the row at the top.
         let rowPitch = cellPoints > 0 ? cellPoints + Self.spacing : 0
         let count = assets.map { PhotoFacts.libraryCount(photos: $0.photoCount, videos: $0.videoCount) } ?? ""
+        let total = assets.map { Double($0.photoCount + $0.videoCount) } ?? 0
         ScrollViewReader { proxy in
             ScrollView {
                 VStack(spacing: 0) {
@@ -82,8 +84,9 @@ struct GalleryGrid: View {
                             .tracking(GridStyle.tracking)
                             .textCase(.uppercase)
                             .foregroundStyle(.secondary)
-                            // Rolls to the new count after a delete, as the viewer's count does.
-                            .contentTransition(.numericText())
+                            // Rolls down to the new count after a delete and up as photos arrive, as the viewer's
+                            // count does.
+                            .contentTransition(.numericText(value: total))
                             .animation(Theme.Motion.roll, value: count)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 22)
@@ -191,7 +194,7 @@ struct GalleryGrid: View {
     // MARK: - The month while it scrolls
 
     /// The row under the top bar: how far the grid has scrolled past its top, in rows. The grid starts the content,
-    /// so its first row is row 0. Rows the grid doesn't have yet are left to monthText to clamp.
+    /// so its first row is row 0. Rows the grid doesn't have yet are left to monthStart to clamp.
     nonisolated private static func topRow(of geometry: ScrollGeometry, pitch: CGFloat) -> Int {
         let offset = geometry.contentOffset.y + geometry.contentInsets.top
         guard pitch > 0, offset.isFinite, offset > 0 else { return 0 }
@@ -208,21 +211,22 @@ struct GalleryGrid: View {
         guard scrolling else { return }
         let insets = geometry.contentInsets
         let scrolls = geometry.contentSize.height + insets.top + insets.bottom > geometry.containerSize.height
-        let shown = scrolls ? monthText(ofRow: Self.topRow(of: geometry, pitch: pitch)) : nil
+        let shown = scrolls ? monthStart(ofRow: Self.topRow(of: geometry, pitch: pitch)) : nil
         if month != shown { month = shown }
     }
 
     /// While the month is up, it follows the row at the top of the screen.
     private func topRowChanged(_ row: Int) {
-        guard month != nil, let shown = monthText(ofRow: row), month != shown else { return }
+        guard month != nil, let shown = monthStart(ofRow: row), month != shown else { return }
         month = shown
     }
 
-    /// "Nov 2026": the month of the photo that starts `row`, which the title sets in spaced capitals.
-    private func monthText(ofRow row: Int) -> String? {
+    /// The first day of the month of the photo that starts `row`: one value a month, which the title names and rolls
+    /// by, down to an older month and up to a newer one.
+    private func monthStart(ofRow row: Int) -> Date? {
         guard let assets = library.assets, !assets.isEmpty else { return nil }
         let index = min(max(row, 0) * Self.columnCount, assets.count - 1)
-        return assets[index].creationDate?.formatted(.dateTime.month(.abbreviated).year())
+        return assets[index].creationDate.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
     }
 }
 

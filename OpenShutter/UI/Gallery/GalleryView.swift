@@ -71,7 +71,7 @@ private struct GalleryHome: View {
     @State private var failure: String?
     /// The month at the top of the grid while it scrolls, under the title; nil hides it. Read only by the title, so
     /// a month going by redraws the title and nothing else.
-    @State private var month: String?
+    @State private var month: Date?
     /// Counts taps on the title. Each one takes the grid back to the newest photo.
     @State private var newestTaps = 0
 
@@ -327,7 +327,8 @@ private struct GalleryTitle: View {
     let title: String
     /// The picks, for the way the title's digits roll: up as they grow, down as they shrink.
     let count: Int
-    @Binding var month: String?
+    /// The first day of the month at the top of the grid.
+    @Binding var month: Date?
     /// nil where there is no grid to go back down, and the title is only a title.
     let toNewest: (() -> Void)?
 
@@ -335,11 +336,17 @@ private struct GalleryTitle: View {
         if let toNewest {
             Button(action: toNewest) {
                 label
+                    // A thumb reaching for the bar lands above or below the word, so the bar's height takes the tap.
+                    .frame(minWidth: 44, minHeight: 44)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .accessibilityHint("Goes to the newest photo.")
+            // Still the screen's heading, as the bar's own title was, so the Headings rotor finds it.
+            .accessibilityAddTraits(.isHeader)
         } else {
             label
+                .accessibilityAddTraits(.isHeader)
         }
     }
 
@@ -351,14 +358,15 @@ private struct GalleryTitle: View {
                 .lineLimit(1)
                 .contentTransition(.numericText(value: Double(count)))
             if let month {
-                Text(month)
+                Text(month.formatted(.dateTime.month(.abbreviated).year()))
                     .font(.caption2.weight(.semibold))
                     .tracking(Theme.smallCapsTracking)
                     .textCase(.uppercase)
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
-                    // Rolls as the months go by, as the viewer's count rolls from photo to photo.
-                    .contentTransition(.numericText())
+                    // Rolls down to an older month and up to a newer one, as the viewer's count rolls from photo to
+                    // photo.
+                    .contentTransition(.numericText(value: month.timeIntervalSinceReferenceDate))
                     .transition(.opacity)
                     // The grid's own place, already said by each cell's date.
                     .accessibilityHidden(true)
