@@ -97,9 +97,10 @@ struct ThumbnailButton: View {
         }
     }
 
-    /// A capture this session, or any photo taken here before.
+    /// A capture this session, or any photo taken here before. A photo whose preview already shows counts before it
+    /// is saved: the gallery picks it up as the save lands, and a square that shows a picture shouldn't ignore a tap.
     fileprivate static func canOpen(_ model: CameraModel) -> Bool {
-        !model.recentCaptures.isEmpty || model.library.hasRecordedAssets
+        model.lastCapture != nil || !model.recentCaptures.isEmpty || model.library.hasRecordedAssets
     }
 
     fileprivate static func showGallery(_ model: CameraModel) {

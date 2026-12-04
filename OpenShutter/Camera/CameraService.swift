@@ -48,6 +48,8 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
     @MainActor private var stackBackgroundTask: UIBackgroundTaskIdentifier = .invalid
     /// A stack merge put off until the app is active again: Metal work is refused to a background app.
     @MainActor private var mergeWaitingForActive: (@MainActor () -> Void)?
+    /// Reports the photo output's captureReadiness on the main queue. Made at the first start.
+    @MainActor private var readinessCoordinator: AVCapturePhotoOutputReadinessCoordinator?
 
     // MARK: - Session queue state
 
@@ -148,7 +150,12 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
     nonisolated(unsafe) private var lastReadings: LiveReadings?
     nonisolated(unsafe) private var recordingTimer: DispatchSourceTimer?
     nonisolated(unsafe) private var stackJob: StackJob?
+    /// Captures the photo output is still working on, until it has delivered every picture of them.
     nonisolated(unsafe) private var photoCoordinators: [Int64: PhotoCaptureCoordinator] = [:]
+    /// The photo the next press will most likely take, from the model (preparePhotos).
+    nonisolated(unsafe) private var photoPreparation: PhotoRequest?
+    /// A preparation that waits for the captures at the output to finish.
+    nonisolated(unsafe) private var preparationWaiting = false
     nonisolated(unsafe) private var sessionObservers: [NSObjectProtocol] = []
     /// Set once in init.
     nonisolated(unsafe) private var appActiveObserver: NSObjectProtocol?
@@ -247,6 +254,12 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
 
     @MainActor func start(settings: CameraSettings) async {
         mirrorFrontPhotos = settings.capture.mirrorFront
+        if readinessCoordinator == nil {
+            let coordinator = AVCapturePhotoOutputReadinessCoordinator(photoOutput: photoOutput)
+            readinessCoordinator = coordinator
+            // Setting the delegate sends the current readiness, so it goes last.
+            coordinator.delegate = self
+        }
         // A cold start in video mode builds the video session right away. Asking for the microphone waits for
         // configureForVideo, which adds it once allowed.
         let audio = settings.mode == .video && settings.video.audio
@@ -391,16 +404,25 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
 
     // MARK: - Capture
 
-    @MainActor func capturePhoto(_ request: PhotoRequest) async throws -> [CaptureResult] {
+    @MainActor func capturePhoto(_ request: PhotoRequest,
+                                 progress: @escaping @MainActor (PhotoProgress) -> Void) async throws -> [CaptureResult] {
         guard !stackInFlight else { throw CameraError.busy }
         let angle = captureRotationAngle
         let mirrorFront = mirrorFrontPhotos
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[CaptureResult], Error>) in
             sessionQueue.async {
-                self.beginPhotoCapture(request, rotationAngle: angle, mirrorFront: mirrorFront) { result in
+                self.beginPhotoCapture(request, rotationAngle: angle, mirrorFront: mirrorFront,
+                                       progress: progress) { result in
                     continuation.resume(with: result)
                 }
             }
+        }
+    }
+
+    @MainActor func preparePhotos(_ request: PhotoRequest) {
+        sessionQueue.async {
+            self.photoPreparation = request
+            self.preparePhotoOutput()
         }
     }
 
@@ -597,6 +619,8 @@ extension CameraService {
         startReadings()
         refreshCapabilities()
         resolveDeviceModel()
+        // Again now that it runs: before, the photo connection that preparationSettings checks may not be live.
+        preparePhotoOutput()
         publishSnapshot(state: currentState(), forceState: true, then: completion)
     }
 
@@ -746,6 +770,9 @@ extension CameraService {
         videoDataOutput.automaticallyConfiguresOutputBufferDimensions = false
         videoDataOutput.deliversPreviewSizedOutputBuffers = !full
         session.commitConfiguration()
+        // Photos only follow a stack. Zero shutter lag and responsive capture can lapse with its frames, and the first
+        // PHOTO shot after NIGHT would then wait for fresh frames and for the photo before it to be processed.
+        if !full { restorePhotoOutput() }
     }
 
     // MARK: Lens switching
@@ -1307,6 +1334,7 @@ extension CameraService {
 
 extension CameraService {
     nonisolated private func beginPhotoCapture(_ request: PhotoRequest, rotationAngle: CGFloat, mirrorFront: Bool,
+                                               progress: @escaping @MainActor (PhotoProgress) -> Void,
                                                completion: @escaping @Sendable (Result<[CaptureResult], Error>) -> Void) {
         guard let camera = activeCamera, session.isRunning, !session.isInterrupted else {
             completion(.failure(CameraError.captureFailed("The camera isn't running.")))
@@ -1329,7 +1357,7 @@ extension CameraService {
         if settle > 0 {
             sessionQueue.asyncAfter(deadline: .now() + settle) {
                 self.beginPhotoCapture(request, rotationAngle: rotationAngle, mirrorFront: mirrorFront,
-                                       completion: completion)
+                                       progress: progress, completion: completion)
             }
             return
         }
@@ -1395,13 +1423,64 @@ extension CameraService {
                 guard let self else { return }
                 self.delegate?.cameraBackendWillCapture(self)
             },
+            progress: { [weak self] event in
+                if case .captured = event {
+                    self?.sessionQueue.async { self?.photoLeftOutput(id) }
+                }
+                progress(event)
+            },
             completion: { [weak self] result in
-                self?.sessionQueue.async { self?.photoCoordinators[id] = nil }
+                self?.sessionQueue.async { self?.photoLeftOutput(id) }
                 completion(result)
             }
         )
         photoCoordinators[id] = coordinator
         photoOutput.capturePhoto(with: settings, delegate: coordinator)
+    }
+
+    /// Session queue: the output has delivered everything for capture `id`, which the coordinator now crops and saves
+    /// on its own. A preparation that waited for the output goes ahead once nothing is left there.
+    nonisolated private func photoLeftOutput(_ id: Int64) {
+        photoCoordinators[id] = nil
+        if photoCoordinators.isEmpty, preparationWaiting {
+            preparePhotoOutput()
+        }
+    }
+
+    /// Session queue. Prepares the photo output for the photo the next press will most likely take
+    /// (setPreparedPhotoSettingsArray). Unprepared, the output is set up only for default photos, and the first 48 MP,
+    /// RAW, bracket or depth capture sets up its buffers at the press itself while the shutter waits. The settings that
+    /// photo needs change with the lens and the options (its size, RAW kind and processing limit), so this runs again
+    /// after every reconfiguration, and whenever the model's request changes.
+    nonisolated func preparePhotoOutput() {
+        guard case .photo = topology, activeCamera != nil, let request = photoPreparation, !stackInProgress,
+              session.outputs.contains(photoOutput) else { return }
+        // A new preparation can reclaim buffers that a capture still at the output uses.
+        guard photoCoordinators.isEmpty else {
+            preparationWaiting = true
+            return
+        }
+        preparationWaiting = false
+        guard let settings = try? PhotoCaptureCoordinator.preparationSettings(for: request, output: photoOutput,
+                                                                              capabilities: sessionCapabilities) else {
+            return
+        }
+        // The output keeps what it was prepared for across starts, stops and reconfigurations, and lists it.
+        let wanted = PreparedPhoto(settings)
+        if photoOutput.preparedPhotoSettingsArray.contains(where: { PreparedPhoto($0) == wanted }) { return }
+        photoOutput.setPreparedPhotoSettingsArray([settings], completionHandler: nil)
+    }
+
+    /// Session queue, after a reconfiguration that applyDeviceOptions doesn't follow (a stack's frames, the Camera
+    /// Control's controls). Puts back the speed features the change may have switched off, and prepares again.
+    nonisolated func restorePhotoOutput() {
+        guard case .photo = topology, !stackInProgress, session.outputs.contains(photoOutput) else { return }
+        if let options = deviceOptions, PhotoCaptureCoordinator.speedFeaturesLapsed(photoOutput, options: options) {
+            session.beginConfiguration()
+            PhotoCaptureCoordinator.configureOutput(photoOutput, options: options, capabilities: sessionCapabilities)
+            session.commitConfiguration()
+        }
+        preparePhotoOutput()
     }
 
     /// AVCapturePhotoOutput refuses to capture while the camera records Apple Log.
@@ -1413,6 +1492,27 @@ extension CameraService {
         }
         #endif
         return false
+    }
+}
+
+// MARK: - Photo readiness
+
+extension CameraService: AVCapturePhotoOutputReadinessCoordinatorDelegate {
+    /// Delivered on the main queue. The output accepts a photo request in any state, but one that comes while it isn't
+    /// ready waits until it has captured or processed the photos before it, so the shutter goes off late. A request
+    /// while the session isn't running fails at once instead, and the model already knows the session's state.
+    nonisolated func readinessCoordinator(_ coordinator: AVCapturePhotoOutputReadinessCoordinator,
+                                          captureReadinessDidChange captureReadiness: AVCapturePhotoOutput.CaptureReadiness) {
+        let isReady: Bool
+        switch captureReadiness {
+        case .notReadyMomentarily, .notReadyWaitingForCapture, .notReadyWaitingForProcessing:
+            isReady = false
+        default:
+            isReady = true
+        }
+        Self.onMain {
+            self.delegate?.cameraBackend(self, photoReadinessDidChange: isReady)
+        }
     }
 }
 
@@ -2154,6 +2254,7 @@ extension CameraService {
             session.beginConfiguration()
             controlsBridge.install(on: session, device: camera.device, state: state)
             session.commitConfiguration()
+            restorePhotoOutput()
         } else {
             controlsBridge.update(on: session, device: camera.device, state: state)
         }
@@ -2199,6 +2300,34 @@ extension CameraService: AVCaptureVideoDataOutputSampleBufferDelegate {
 }
 
 // MARK: - Helper types
+
+/// What a photo output preparation covers: what in the settings decides the buffers and processing a capture needs.
+/// Compression quality, the shutter sound and the like need nothing set aside.
+private struct PreparedPhoto: Equatable {
+    var codec: String?
+    var rawPixelFormat: OSType
+    var width: Int32
+    var height: Int32
+    var prioritization: Int
+    var flash: Int
+    var bracketCount: Int
+    var depth: Bool
+    var constantColor: Bool
+    var distortionCorrection: Bool
+
+    init(_ settings: AVCapturePhotoSettings) {
+        codec = settings.format?[AVVideoCodecKey].map { String(describing: $0) }
+        rawPixelFormat = settings.rawPhotoPixelFormatType
+        width = settings.maxPhotoDimensions.width
+        height = settings.maxPhotoDimensions.height
+        prioritization = settings.photoQualityPrioritization.rawValue
+        flash = settings.flashMode.rawValue
+        bracketCount = (settings as? AVCapturePhotoBracketSettings)?.bracketedSettings.count ?? 0
+        depth = settings.isDepthDataDeliveryEnabled
+        constantColor = settings.isConstantColorEnabled
+        distortionCorrection = settings.isAutoContentAwareDistortionCorrectionEnabled
+    }
+}
 
 /// What start, select and reconfigurations hand to the main actor in one piece.
 private struct SessionSnapshot: @unchecked Sendable {

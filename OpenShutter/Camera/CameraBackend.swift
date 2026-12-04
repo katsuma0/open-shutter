@@ -56,8 +56,13 @@ protocol CameraBackend: AnyObject {
     func setTorch(level: Double?)
     func setAnalysis(_ options: AnalysisOptions)
 
-    /// One photo, or a bracket. Returns one result per saved asset.
-    func capturePhoto(_ request: PhotoRequest) async throws -> [CaptureResult]
+    /// One photo, or a bracket. Returns one result per saved asset, once all of them are saved. Before that,
+    /// `progress` hears on the main actor the shot's first picture and the moment the camera is done with it.
+    func capturePhoto(_ request: PhotoRequest,
+                      progress: @escaping @MainActor (PhotoProgress) -> Void) async throws -> [CaptureResult]
+    /// The photo the next press will most likely take. The camera sets up what it needs now, and again after every
+    /// reconfiguration, so the press doesn't wait for it. Only sent when it changes.
+    func preparePhotos(_ request: PhotoRequest)
     /// Night mode or long exposure: captures and merges frames, saves the result.
     func captureStack(_ request: StackRequest, progress: @escaping @MainActor (StackProgress) -> Void) async throws -> CaptureResult
     /// Stops a running stack and saves what it has (bulb release, "Stop" button).
@@ -86,6 +91,9 @@ protocol CameraBackendDelegate: AnyObject {
     /// The moment the shutter fires, once per capture, for the flash animation and haptic. The model also frees
     /// the shutter for the next photo here while this one is still processed and saved.
     func cameraBackendWillCapture(_ backend: CameraBackend)
+    /// Whether the camera can take another photo at once. While it can't, a photo asked for still gets taken, but
+    /// only once the camera has captured or processed the ones before it, which can be a second or more later.
+    func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool)
     func cameraBackend(_ backend: CameraBackend, didUpdateRecordingDuration duration: TimeInterval)
     func cameraBackend(_ backend: CameraBackend, didReceiveControl change: CameraControlChange)
     /// The Camera Control overlay is taking the screen; hide busy UI while it shows.

@@ -367,6 +367,25 @@ struct PhotoRequest: Sendable {
     var shot: ShotContext? = nil
 }
 
+/// What the camera says about a photo before its results, which only come once every file is cropped and saved.
+enum PhotoProgress: @unchecked Sendable {
+    /// The shot's first picture as it will be saved, from the small preview the camera embeds in the file, upright and
+    /// cut to the shot's shape. It comes as soon as the camera has processed the photo, so the thumbnail needn't wait
+    /// for the crop and the save.
+    case preview(PhotoPreview)
+    /// The camera has handed over every picture of the shot, a Live Photo's movie included. Cropping and saving don't
+    /// use the session, so a lens or mode change can go ahead while they run.
+    case captured
+}
+
+struct PhotoPreview: @unchecked Sendable {
+    var image: CGImage
+    /// "1/250 · ISO 100 · ƒ/1.8 · 24 mm", from the photo's EXIF.
+    var summary: String
+    /// When the shutter fired.
+    var date: Date
+}
+
 struct StackRequest: Sendable {
     var plan: StackPlan
     /// Run until finishStackEarly(); plan.frameCount is then only a cap.
@@ -411,7 +430,9 @@ struct CaptureResult: @unchecked Sendable, Identifiable {
         case photo, raw, bracket, stack, video
     }
 
-    let id = UUID()
+    /// Settable so a saved photo can take over the id of the preview that stood in for it on the thumbnail
+    /// (PhotoProgress.preview): to the thumbnail it is the same capture, which has already flown in.
+    var id = UUID()
     var kind: Kind
     /// PHAsset.localIdentifier once saved.
     var assetIdentifier: String?

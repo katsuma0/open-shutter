@@ -102,7 +102,8 @@ final class SimulatedCamera: CameraBackend {
 
     // MARK: - Capture
 
-    /// Photos still rendering or saving. They may overlap, but a stack waits until none are left.
+    /// Photos still rendering. They may overlap, but a stack waits until none are left. Saving needs no camera, as on
+    /// the real one, and goes on beside a stack.
     private var photosInFlight = 0
     private var stackJob: SimulatedStackJob?
     /// The stack's per-frame exposure, held while it runs.
@@ -361,7 +362,8 @@ final class SimulatedCamera: CameraBackend {
 
     // MARK: - Photo
 
-    func capturePhoto(_ request: PhotoRequest) async throws -> [CaptureResult] {
+    func capturePhoto(_ request: PhotoRequest,
+                      progress: @escaping @MainActor (PhotoProgress) -> Void) async throws -> [CaptureResult] {
         guard isRunning else { throw CameraError.captureFailed("The camera isn't running.") }
         // A photo may start while earlier ones still render or save, as AVCapturePhotoOutput allows; the capture
         // queue draws them one after another.
@@ -369,7 +371,9 @@ final class SimulatedCamera: CameraBackend {
         // Drawn at the photo's zoom, never the magnifier's.
         endMagnifier()
         photosInFlight += 1
-        defer { photosInFlight -= 1 }
+        // The camera's share ends with the drawing, as the photo output's does with its last picture.
+        var drawing = true
+        defer { if drawing { photosInFlight -= 1 } }
 
         let exposures = photoExposures(for: request)
         let flashFired = flashFires(request.flash)
@@ -422,6 +426,12 @@ final class SimulatedCamera: CameraBackend {
         if exposed > waited {
             try? await Task.sleep(nanoseconds: UInt64((exposed - waited) * 1_000_000_000))
         }
+        drawing = false
+        photosInFlight -= 1
+        if let first = photos.first, let thumbnail = first.thumbnail {
+            progress(.preview(PhotoPreview(image: thumbnail, summary: first.summary, date: job.date)))
+        }
+        progress(.captured)
         // The Simulator can't write DNG, so a RAW request saves the rendering in its place, tagged like the real thing.
         let kind: CaptureResult.Kind = photos.count > 1 ? .bracket : ((request.rawFormat == .none || bayerDropped) ? .photo : .raw)
         var results: [CaptureResult] = []
@@ -711,6 +721,9 @@ final class SimulatedCamera: CameraBackend {
         UIApplication.shared.endBackgroundTask(recordingBackgroundTask)
         recordingBackgroundTask = .invalid
     }
+
+    /// Drawing a photo needs nothing set up ahead.
+    func preparePhotos(_ request: PhotoRequest) {}
 
     // MARK: - Camera Control
 

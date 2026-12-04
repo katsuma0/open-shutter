@@ -7,13 +7,14 @@ import CameraCore
 
 /// Owns one capturePhoto(with:delegate:) call: builds the settings, collects every photo the output
 /// delivers (processed, RAW, bracket frames, Live Photo movie), crops, saves to Photos, and reports.
-/// CameraService keeps it alive until `completion` fires.
+/// CameraService keeps it alive until the output has delivered everything (PhotoProgress.captured).
 final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
     let request: PhotoRequest
 
     /// What the file says about the shot; each photo of a bracket fills in its own place in it.
     private let shot: RecordedShot
     private let willCapture: @MainActor () -> Void
+    private let progress: @MainActor (PhotoProgress) -> Void
     private let completion: @MainActor (Result<[CaptureResult], Error>) -> Void
     /// iOS suspends a backgrounded app within seconds, while processing, cropping and saving a shot taken just
     /// before leaving the app can take longer. Held from the request until the result is delivered, so it also
@@ -28,18 +29,22 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
     private var firstError: Error?
     private var shutterDate: Date?
     private var announcedCapture = false
+    private var sentPreview = false
     private var finished = false
 
     /// - Parameters:
     ///   - shot: the shot's context, the phone and the lens at its zoom, for every file's metadata.
     ///   - willCapture: called on the main actor at the moment of exposure (flash + haptic).
+    ///   - progress: called on the main actor with the first picture, and once the output has delivered everything.
     ///   - completion: called once, on the main actor, after everything is saved or failed.
     init(request: PhotoRequest, shot: RecordedShot,
          willCapture: @escaping @MainActor () -> Void,
+         progress: @escaping @MainActor (PhotoProgress) -> Void,
          completion: @escaping @MainActor (Result<[CaptureResult], Error>) -> Void) {
         self.request = request
         self.shot = shot
         self.willCapture = willCapture
+        self.progress = progress
         self.completion = completion
         super.init()
         let backgroundTime = self.backgroundTime
@@ -99,10 +104,32 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         if output.isFastCapturePrioritizationEnabled != fast { output.isFastCapturePrioritizationEnabled = fast }
     }
 
+    /// Zero shutter lag and responsive capture turn themselves off, and stay off, when a configuration change makes
+    /// them unsupported even for a moment; fast capture goes with responsive capture. True when one of them is off
+    /// where it could be on, so configureOutput needs to run again. Without them a press waits for fresh frames, and
+    /// for the photo before it to finish processing.
+    static func speedFeaturesLapsed(_ output: AVCapturePhotoOutput, options: DeviceOptions) -> Bool {
+        (output.isZeroShutterLagSupported && !output.isZeroShutterLagEnabled)
+            || (output.isResponsiveCaptureSupported && !output.isResponsiveCaptureEnabled)
+            || (options.prioritizeSpeed && output.isFastCapturePrioritizationSupported
+                && !output.isFastCapturePrioritizationEnabled)
+    }
+
+    /// Settings to prepare the output with for photos like `request` (setPreparedPhotoSettingsArray): the shot's own,
+    /// without the Live Photo movie, which has no file to go to and is set up by the output's own Live Photo switch.
+    /// Session queue.
+    static func preparationSettings(for request: PhotoRequest, output: AVCapturePhotoOutput,
+                                    capabilities: CameraCapabilities) throws -> AVCapturePhotoSettings {
+        var request = request
+        request.livePhoto = false
+        return try makeSettings(for: request, shot: nil, output: output, capabilities: capabilities)
+    }
+
     /// Settings for `request` checked against what `output` supports right now. Unsupported extras
     /// (flash on a lens without one, RAW where none is available) are dropped, never passed through,
-    /// because AVFoundation raises an exception for them. Session queue.
-    static func makeSettings(for request: PhotoRequest, shot: RecordedShot, output: AVCapturePhotoOutput,
+    /// because AVFoundation raises an exception for them. `shot` names the Live Photo movie's metadata; without it
+    /// the settings ask for no movie. Session queue.
+    static func makeSettings(for request: PhotoRequest, shot: RecordedShot?, output: AVCapturePhotoOutput,
                              capabilities: CameraCapabilities) throws -> AVCapturePhotoSettings {
         // capturePhoto raises when there is no live video connection to take the picture from.
         guard let connection = output.connection(with: .video), connection.isEnabled, connection.isActive else {
@@ -178,7 +205,7 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
 
         // PNG and TIFF are made from the camera's photo after the shot and have no movie to pair with.
         let lossless = request.processedFormat.isLossless
-        if request.livePhoto, rawType == nil, !isBracket, !constantColor, !lossless,
+        if request.livePhoto, let shot, rawType == nil, !isBracket, !constantColor, !lossless,
            output.isLivePhotoCaptureEnabled, !output.isLivePhotoCaptureSuspended {
             settings.livePhotoMovieFileURL = FileManager.default.temporaryDirectory
                 .appendingPathComponent("OpenShutter-live-\(UUID().uuidString).mov")
@@ -249,7 +276,33 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         }
         let captured = CapturedPhoto(data: data, isRaw: photo.isRawPhoto, sequence: photo.sequenceCount,
                                      facts: ExposureFacts(photo), metadata: metadata)
-        lock.withLock { photos.append(captured) }
+        // The processed photo shows the shot as it is saved. A DNG's own preview stands in only for RAW alone.
+        let standsForShot = !photo.isRawPhoto || photo.resolvedSettings.photoDimensions.width <= 0
+        let previewDate = lock.withLock { () -> Date? in
+            photos.append(captured)
+            guard standsForShot, !sentPreview else { return nil }
+            sentPreview = true
+            return shutterDate ?? Date()
+        }
+        if let previewDate {
+            sendPreview(of: captured, date: previewDate)
+        }
+    }
+
+    /// Hands the thumbnail its picture now, from the preview embedded in the file, rather than after the crop and the
+    /// save, which take a second or more at 48 MP. Read on another queue: this one also delivers the next shot's
+    /// callbacks, its shutter among them.
+    private func sendPreview(of photo: CapturedPhoto, date: Date) {
+        // A DNG is saved whole (prepareAssets), so its preview isn't cut either.
+        let aspect = photo.isRaw ? AspectRatio.fourThree : request.aspect
+        let lens = shot.record.lens
+        let progress = self.progress
+        DispatchQueue.global(qos: .userInitiated).async {
+            guard let image = MediaWriter.preview(of: photo.data, aspect: aspect) else { return }
+            let line = Self.summary(photo.facts, fallbackFocalLength: lens.equivalentFocalLength * lens.zoomFactor)
+            let preview = PhotoPreview(image: image, summary: line, date: date)
+            Task { @MainActor in progress(.preview(preview)) }
+        }
     }
 
     func photoOutput(_ output: AVCapturePhotoOutput, didFinishProcessingLivePhotoToMovieFileAt outputFileURL: URL,
@@ -278,13 +331,23 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         let shot = self.shot
         let completion = self.completion
         let backgroundTime = self.backgroundTime
+        // The session is free from here on: what is left works on the data alone.
+        let progress = self.progress
+        Task { @MainActor in progress(.captured) }
         // Cropping a 48 MP frame and waiting on Photos must not hold up the output's delegate queue.
         Self.deliveryLock.withLock {
-            let previous = Self.lastDelivery
-            Self.lastDelivery = Task.detached(priority: .userInitiated) {
-                // Never throws or returns early, even if cancelled, so a queued photo can't lose its completion.
-                await previous?.value
-                let result = await Self.deliver(batch, request: request, shot: shot)
+            let previousCrop = Self.lastCrop
+            let previousSave = Self.lastSave
+            // Neither task throws or returns early, even if cancelled, so a queued photo can't lose its completion.
+            let crop = Task.detached(priority: .userInitiated) { () -> [PreparedAsset] in
+                await previousCrop?.value
+                return Self.prepareAssets(batch, request: request)
+            }
+            Self.lastCrop = Task.detached(priority: .userInitiated) { _ = await crop.value }
+            Self.lastSave = Task.detached(priority: .userInitiated) {
+                let assets = await crop.value
+                await previousSave?.value
+                let result = await Self.saveAssets(assets, of: batch, shot: shot)
                 await MainActor.run {
                     completion(result)
                     backgroundTime.end()
@@ -295,11 +358,15 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
 
     // MARK: - Delivery
 
-    /// Deliveries run one at a time, in the order captures finish. A crop decodes the whole 48 MP frame (about
-    /// 195 MB) before encoding and saving it, so overlapping photos would multiply that and compete for the CPU.
+    /// Crops run one at a time, in the order captures finish. A crop decodes the whole 48 MP frame (about 195 MB)
+    /// before encoding it, so overlapping ones would multiply that and compete for the CPU. Saves run one at a time
+    /// in the same order, so results come back oldest first, and each one overlaps the next photo's crop instead of
+    /// holding it up.
     private static let deliveryLock = NSLock()
-    /// The newest delivery, which the next one waits for. Guarded by `deliveryLock`.
-    nonisolated(unsafe) private static var lastDelivery: Task<Void, Never>?
+    /// The newest crop, which the next one waits for. Guarded by `deliveryLock`.
+    nonisolated(unsafe) private static var lastCrop: Task<Void, Never>?
+    /// The newest save, which the next one waits for. Guarded by `deliveryLock`.
+    nonisolated(unsafe) private static var lastSave: Task<Void, Never>?
 
     private func record(_ error: Error) {
         lock.withLock {
@@ -331,16 +398,24 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         return shot.additions
     }
 
-    /// Crops, saves and summarizes every asset of the batch. One asset per bracket frame; a RAW and a
-    /// processed photo of the same frame become one asset with the DNG as its alternate resource.
-    private static func deliver(_ batch: Batch, request: PhotoRequest, shot: RecordedShot) async -> Result<[CaptureResult], Error> {
-        defer {
-            // Photos moves the movie on success; anything still there belongs to a failed save.
-            if let movie = batch.movie { try? FileManager.default.removeItem(at: movie) }
-        }
-        let isBracket = batch.photos.contains { $0.sequence > 0 }
-        var results: [CaptureResult] = []
+    /// One asset of a batch, cropped and ready to save.
+    private struct PreparedAsset: Sendable {
+        var primary: EncodedImage
+        /// The processed photo's, merged in at the save.
+        var additions: ImageMetadata?
+        /// The DNG saved beside a processed photo.
+        var raw: Data?
+        var movie: URL?
+        var facts: ExposureFacts
+        /// A DNG came with the frame, beside the processed photo or alone.
+        var hasRaw: Bool
+    }
 
+    /// Crops every asset of the batch. One asset per bracket frame; a RAW and a processed photo of the same frame
+    /// become one asset with the DNG as its alternate resource.
+    private static func prepareAssets(_ batch: Batch, request: PhotoRequest) -> [PreparedAsset] {
+        let isBracket = batch.isBracket
+        var assets: [PreparedAsset] = []
         for (processed, raw) in pairedAssets(batch.photos) {
             let primary: EncodedImage
             if let processed {
@@ -351,22 +426,39 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
             } else {
                 continue
             }
-            let pairedRaw = processed == nil ? nil : raw?.data
-            let movie = !isBracket && processed != nil ? batch.movie : nil
-            let outcome = await save(primary, additions: processed?.metadata, raw: pairedRaw, movie: movie,
-                                     location: shot.assetLocation, date: batch.date)
+            assets.append(PreparedAsset(primary: primary, additions: processed?.metadata,
+                                        raw: processed == nil ? nil : raw?.data,
+                                        movie: !isBracket && processed != nil ? batch.movie : nil,
+                                        facts: (processed?.facts ?? ExposureFacts()).filled(from: raw?.facts),
+                                        hasRaw: raw != nil))
+        }
+        return assets
+    }
 
-            let facts = (processed?.facts ?? ExposureFacts()).filled(from: raw?.facts)
+    /// Saves and summarizes the batch's prepared assets.
+    private static func saveAssets(_ assets: [PreparedAsset], of batch: Batch,
+                                   shot: RecordedShot) async -> Result<[CaptureResult], Error> {
+        defer {
+            // Photos moves the movie on success; anything still there belongs to a failed save.
+            if let movie = batch.movie { try? FileManager.default.removeItem(at: movie) }
+        }
+        let isBracket = batch.isBracket
+        var results: [CaptureResult] = []
+
+        for asset in assets {
+            let primary = asset.primary
+            let outcome = await save(primary, additions: asset.additions, raw: asset.raw, movie: asset.movie,
+                                     location: shot.assetLocation, date: batch.date)
             // The EXIF focal length wins when present because it includes zoom; the lens at its zoom covers the rest.
             let lens = shot.record.lens
-            let line = summary(facts, fallbackFocalLength: lens.equivalentFocalLength * lens.zoomFactor)
+            let line = summary(asset.facts, fallbackFocalLength: lens.equivalentFocalLength * lens.zoomFactor)
             if let separate = outcome.separateRaw {
                 // Listed before the photo, so the photo stays the newest result: the one the review opens on.
                 results.append(CaptureResult(kind: isBracket ? .bracket : .raw, assetIdentifier: separate.identifier,
                                              thumbnail: separate.thumbnail ?? primary.thumbnail, summary: line,
                                              date: batch.date, savedToLibrary: separate.saved))
             }
-            let keptRaw = raw != nil && outcome.separateRaw == nil
+            let keptRaw = asset.hasRaw && outcome.separateRaw == nil
             let kind: CaptureResult.Kind = isBracket ? .bracket : (keptRaw ? .raw : .photo)
             results.append(CaptureResult(kind: kind, assetIdentifier: outcome.identifier, thumbnail: primary.thumbnail,
                                          summary: line, date: batch.date, savedToLibrary: outcome.saved))
@@ -756,6 +848,9 @@ private struct Batch: Sendable {
     var movie: URL?
     var error: Error?
     var date: Date
+
+    /// Bracket frames carry their place in the bracket; a single shot has none.
+    var isBracket: Bool { photos.contains { $0.sequence > 0 } }
 }
 
 /// Exposure values for the summary line, from the photo's EXIF.

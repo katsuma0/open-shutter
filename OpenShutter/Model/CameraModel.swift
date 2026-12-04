@@ -38,8 +38,15 @@ final class CameraModel {
     }
     /// The countdown running is only the wait a tripod scene takes after the tap, not a self timer.
     private(set) var isSettling = false
-    /// Photos from their request until they are saved. The session can't change lens or mode under them.
+    /// Photos from their request until the camera has handed over every picture of them (PhotoProgress.captured).
+    /// The session can't change lens or mode under them.
     private(set) var photosInFlight = 0
+    /// Photos the camera is done with that are still being cropped and saved. They hold their pictures in memory, so
+    /// they count toward maxPhotosInFlight, but they leave the session free.
+    private(set) var photosSaving = 0
+    /// The camera can take another photo at once (CameraBackendDelegate). Read only while photos are still at the
+    /// camera, the only time it can be busy with one.
+    private(set) var photoOutputReady = true
     /// A focus or white balance bracket is running: one capture made of several photos, stopped with the shutter.
     private(set) var bracketInProgress = false
     /// A stopped bracket is still finishing the photo it was taking, so the shutter has nothing left to do.
@@ -145,15 +152,22 @@ final class CameraModel {
     private(set) var isFinishingStack = false
     @ObservationIgnored private var lensSwitchInFlight = false
     /// The newest zoom asked for while a lens switch was reconfiguring the session, or one that needs another lens
-    /// while photos were still being saved. continuing: a finger was still down, so the lens choice keeps its slack.
+    /// while the camera was still taking photos. continuing: a finger was still down, so the lens choice keeps its
+    /// slack.
     @ObservationIgnored private var pendingZoom: (value: Double, animated: Bool, continuing: Bool)?
-    /// The newest lens chosen while a lens switch was reconfiguring the session or photos were still being saved.
+    /// The newest lens chosen while a lens switch was reconfiguring the session or the camera was still taking photos.
     @ObservationIgnored private var pendingPreset: LensPreset?
     /// A long press focused once and is holding that distance (the AF half of AE/AF LOCK). Observed, because the
     /// viewfinder shows a hold of the focus alone as well as one with the exposure.
     private var focusHeld = false
     /// Counts photo captures, so a photo that finishes late can tell a newer one owns the shutter state.
     @ObservationIgnored private var photoGeneration = 0
+    /// Numbers captures in the order they started, and which of them the thumbnail shows (lastCapture). A photo still
+    /// saving can finish after a newer capture, even a video recorded meanwhile, and must not replace it there.
+    @ObservationIgnored private var captureOrder = 0
+    @ObservationIgnored private var lastCaptureOrder = 0
+    /// The photo request last sent to the camera to prepare for (preparePhotos).
+    @ObservationIgnored private var preparedPhoto: PhotoPreparation?
     /// The newest photo frees the shutter as soon as it is exposed (cameraBackendWillCapture).
     @ObservationIgnored private var releasesAtExposure = false
     /// Which reason the run of zoomed photos was last told: macro (true) or the zoom. nil once a photo kept its RAW.
@@ -575,7 +589,8 @@ final class CameraModel {
 
     /// The gallery and the editor cover the camera, so the session stops under them as it does in the background:
     /// the camera indicator goes off, the battery rests, and a video in the gallery can play its sound. An
-    /// intervalometer or a bracket keeps it running, and a shot still being taken or saved finishes first. So does
+    /// intervalometer or a bracket keeps it running, and a shot still being taken finishes first, while its save goes
+    /// on without the camera. So does
     /// the shot a self timer or a settle counts down to: countdown() passes through .idle as it runs out
     /// (countdownRanOut), and a pause in that step would stop the camera under the shot about to start.
     private var galleryWantsCameraOff: Bool {
@@ -765,7 +780,7 @@ final class CameraModel {
         // The scene in front of the lens will have changed by the time the app comes back.
         releaseLock()
         turnTorchOff()
-        // A lens change still waiting for photos to save would otherwise land on the stopped session.
+        // A lens change still waiting for photos would otherwise land on the stopped session.
         pendingPreset = nil
         pendingZoom = nil
         cancelZoomTransition()
@@ -929,6 +944,7 @@ final class CameraModel {
         backend.apply(whiteBalance: currentWhiteBalanceRequest())
         applyAnalysis()
         applyCameraControls()
+        preparePhotos()
     }
 
     // MARK: - Advanced settings and the carousel
@@ -976,19 +992,19 @@ final class CameraModel {
     }
 
     /// A capture keeps the mode it started in. Between intervalometer shots the activity reads idle, but a switch
-    /// to VIDEO would leave the remaining shots with nothing to take; photos still being processed and saved need
-    /// the session as it was when they were exposed.
+    /// to VIDEO would leave the remaining shots with nothing to take; photos the camera is still taking need the
+    /// session as it was when they were exposed. Their crop and save don't.
     private var canChangeMode: Bool {
         !activity.isBusy && intervalometer == nil && photosInFlight == 0
     }
 
     /// Says why a pick that leads to another mode did nothing (canChangeMode). The controls that send such picks stay
-    /// live while the mode can't change: PHOTO's shutter dial while a photo saves, NIGHT's scene menu between an
+    /// live while the mode can't change: PHOTO's shutter dial while a photo is taken, NIGHT's scene menu between an
     /// intervalometer's shots. A dial sends a tick many times a second, and every toast slides in anew and
     /// is read out by VoiceOver, so one that already says this stays up as it is, with its time started over.
     private func noteModeChangeRefused() {
         let message = activity.isBusy || intervalometer != nil
-            ? "Finish the shot first." : "Wait for the last photo to save."
+            ? "Finish the shot first." : "Wait for the last photo."
         if let shown = toast, shown.message == message {
             expireToast(shown)
             return
@@ -1065,7 +1081,7 @@ final class CameraModel {
             return
         }
         let current = backend.activeLensID
-        // Another zoom step on the same lens leaves the session alone, so only a lens switch waits for the saves.
+        // Another zoom step on the same lens leaves the session alone, so only a lens switch waits for the photos.
         if current != preset.lensID, photosInFlight > 0 {
             pendingPreset = preset
             pendingZoom = nil
@@ -1197,8 +1213,8 @@ final class CameraModel {
         }
 
         var targetLens = activeLens
-        // Photos still being saved keep the session on its lens. A zoom that wants another lens zooms this one for
-        // now and switches once they are in.
+        // Photos the camera is still taking keep the session on its lens. A zoom that wants another lens zooms this one
+        // for now and switches once the camera has them.
         var waitsForPhotos = false
         if settings.controls.autoLensSwitching, !activeLens.isFront, !activity.isBusy {
             let backLenses = lenses.filter { !$0.isFront && $0.kind != .external }
@@ -1272,7 +1288,7 @@ final class CameraModel {
         scheduleSave()
     }
 
-    /// Whatever was asked for last while a lens switch was in flight or photos were being saved: a lens or a zoom.
+    /// Whatever was asked for last while a lens switch was in flight or photos were being taken: a lens or a zoom.
     private func applyPendingLensChange() {
         if let preset = pendingPreset {
             // A shot that started during the swap keeps its lens, and select would refuse the choice now: it stays
@@ -1287,7 +1303,7 @@ final class CameraModel {
     }
 
     /// A lens or zoom choice parked behind a shot, a countdown or a bracket, taken as soon as the camera is free:
-    /// nothing running, no photo still saving, no swap on its way.
+    /// nothing running, no photo still at the camera, no swap on its way.
     private func replayParkedLensChange() {
         guard pendingPreset != nil || pendingZoom != nil, activity == .idle, photosInFlight == 0,
               !lensSwitchInFlight, !bracketInProgress, backendRunning else { return }
@@ -1658,7 +1674,7 @@ final class CameraModel {
         let mode: CaptureMode = scene == nil ? .night : .long
         let enteringLong = mode == .long && settings.mode != .long
         if settings.mode != mode { setMode(mode) }
-        // setMode refuses while photos are still being saved or an intervalometer runs.
+        // setMode refuses while photos are still being taken or an intervalometer runs.
         guard settings.mode == mode else {
             noteModeChangeRefused()
             return
@@ -1784,8 +1800,7 @@ final class CameraModel {
             startRecording()
             return
         }
-        // Earlier photos are still being processed and saved: only another plain photo can start alongside them.
-        if photosInFlight > 0, !(pressTakesPlainPhoto && photosInFlight < maxPhotosInFlight) { return }
+        guard photosAllowAnotherShot else { return }
         var schedule = settings.capture.schedule
         // A scene shot from a tripod waits a moment first, so the tap on the shutter isn't in the picture, and so
         // does NIGHT on a tripod. A self timer counts toward the wait but never shortens it, and a bulb starts when it
@@ -1830,6 +1845,18 @@ final class CameraModel {
     private var stackJustStartedFromCountdown: Bool {
         guard let ended = countdownEndedAt, Date().timeIntervalSince(ended) < 0.5 else { return false }
         return (stackProgress?.framesCaptured ?? 0) == 0
+    }
+
+    /// Earlier photos don't stop a press unless they get in its way. While the camera is still taking them only
+    /// another plain photo can start alongside them, as AVCapturePhotoOutput allows, and only while the camera says it
+    /// can take one at once: otherwise the press would be taken a second or more later, when it has processed the
+    /// ones before, and the shutter waits for it instead, as Apple asks. Once the camera has handed them over they
+    /// only hold memory until they are saved, and any shot can start until maxPhotosInFlight of them wait. A recording
+    /// adds no picture to that.
+    private var photosAllowAnotherShot: Bool {
+        if settings.mode == .video { return photosInFlight == 0 }
+        if photosInFlight > 0, !(pressTakesPlainPhoto && photoOutputReady) { return false }
+        return photosInFlight + photosSaving < maxPhotosInFlight
     }
 
     /// AVCapturePhotoOutput takes the next photo while it still processes the last ones. Each one in flight holds
@@ -2079,28 +2106,34 @@ final class CameraModel {
         photosInFlight += 1
         releasesAtExposure = releaseAtExposure
         activity = .capturing
+        captureOrder &+= 1
+        let shot = PhotoInProgress(order: captureOrder)
         defer {
-            photosInFlight -= 1
+            if shot.leftCamera {
+                photosSaving -= 1
+            } else {
+                // Ended before the camera said it was done with it, as a failed capture does.
+                shot.leftCamera = true
+                photoLeftCamera()
+            }
             // An older photo that finishes late leaves a newer one's state alone; a bracket holds .capturing to
             // its last frame.
             if generation == photoGeneration {
                 releasesAtExposure = false
                 if activity == .capturing, !bracketInProgress { activity = .idle }
             }
-            // A lens or zoom asked for while photos were saving waits for the last of them.
-            if photosInFlight == 0, !lensSwitchInFlight, !activity.isBusy, backendRunning {
-                applyPendingLensChange()
-            }
-            // The gallery opened while this photo was saving stops the camera once it is in.
-            updateGalleryPause()
         }
         let request = makePhotoRequest(bracket: bracket, position: position)
         // Read before the shot, since the zoom can change while it is processed.
         let rawNeedsOneX = rawBlockedByZoom
         let inMacro = isMacro
         do {
-            let results = try await backend.capturePhoto(request)
-            handle(results)
+            let results = try await backend.capturePhoto(request) { [weak self] progress in
+                self?.photoProgressed(progress, shot: shot)
+            }
+            shot.isFinished = true
+            if results.isEmpty { withdrawPreview(of: shot) }
+            handle(results, order: shot.order, replacing: shot.preview)
             if rawNeedsOneX {
                 noteRawLeftOut(request, results: results, inMacro: inMacro)
             } else {
@@ -2108,8 +2141,58 @@ final class CameraModel {
                 rawNoticeForMacro = nil
             }
         } catch {
+            shot.isFinished = true
+            withdrawPreview(of: shot)
             report(error)
         }
+    }
+
+    /// What the camera says about a photo before its results (PhotoProgress).
+    private func photoProgressed(_ progress: PhotoProgress, shot: PhotoInProgress) {
+        switch progress {
+        case .captured:
+            guard !shot.leftCamera else { return }
+            shot.leftCamera = true
+            photosSaving += 1
+            photoLeftCamera()
+        case .preview(let preview):
+            // The results carry their own picture, so a preview that comes after them has nothing to add.
+            guard !shot.isFinished, shot.preview == nil else { return }
+            // Stands in for the photo on the thumbnail until it is saved: the crop and the save take a second or more
+            // at 48 MP, and the shot should land there as soon as the camera has it.
+            let standIn = CaptureResult(kind: .photo, assetIdentifier: nil, thumbnail: preview.image,
+                                        summary: preview.summary, date: preview.date, savedToLibrary: false)
+            shot.preview = standIn
+            let before = (capture: lastCapture, order: lastCaptureOrder)
+            if show(standIn, order: shot.order) { shot.shownBefore = before }
+        }
+    }
+
+    /// The camera's share of a photo is over: it handed over every picture, or the capture ended. Cropping and saving
+    /// carry on without the session, so a lens or zoom parked behind the photo goes ahead, and a gallery opened
+    /// meanwhile stops the camera.
+    private func photoLeftCamera() {
+        photosInFlight -= 1
+        if photosInFlight == 0, !lensSwitchInFlight, !activity.isBusy, backendRunning {
+            applyPendingLensChange()
+        }
+        updateGalleryPause()
+    }
+
+    /// Puts a capture on the thumbnail unless a newer one is there already. False when it isn't shown.
+    @discardableResult
+    private func show(_ capture: CaptureResult, order: Int) -> Bool {
+        guard order >= lastCaptureOrder else { return false }
+        lastCapture = capture
+        lastCaptureOrder = order
+        return true
+    }
+
+    /// A photo whose preview went up but which came back with nothing: the thumbnail shows what it showed before.
+    private func withdrawPreview(of shot: PhotoInProgress) {
+        guard let preview = shot.preview, lastCapture?.id == preview.id, let before = shot.shownBefore else { return }
+        lastCapture = before.capture
+        lastCaptureOrder = before.order
     }
 
     /// AVFoundation leaves Bayer RAW out of zoomed shots, so only the processed photo is saved. Said once for each
@@ -2276,9 +2359,22 @@ final class CameraModel {
         }
     }
 
-    private func handle(_ results: [CaptureResult]) {
-        guard !results.isEmpty else { return }
-        lastCapture = results.last
+    /// order: the capture's place in captureOrder, for a photo that may finish after newer captures; nil for one that
+    /// ends now as the newest. preview: the stand-in the photo showed on the thumbnail while it was saved.
+    private func handle(_ results: [CaptureResult], order: Int? = nil, replacing preview: CaptureResult? = nil) {
+        guard var newest = results.last else { return }
+        var results = results
+        if let preview {
+            // The same capture to the thumbnail, so the saved photo takes the stand-in's place without flying in again.
+            newest.id = preview.id
+            results[results.count - 1] = newest
+        }
+        if let order {
+            show(newest, order: order)
+        } else {
+            captureOrder &+= 1
+            show(newest, order: captureOrder)
+        }
         recentCaptures.insert(contentsOf: results.reversed(), at: 0)
         if recentCaptures.count > 40 {
             recentCaptures.removeLast(recentCaptures.count - 40)
@@ -2345,6 +2441,19 @@ final class CameraModel {
             bracketBase: manualBase,
             shot: shot
         )
+    }
+
+    /// Tells the camera the photo a press would take now, so it sets up for it ahead of the press: unprepared, a 48 MP
+    /// or RAW capture sets up its buffers at the press, and the shutter waits for that. Sent when it changes, which a
+    /// mode, a capture setting, a manual value that turns processing down or a lens with another processing limit can
+    /// do. The camera prepares again by itself whenever it reconfigures.
+    private func preparePhotos() {
+        guard backendRunning, settings.mode == .photo || settings.mode == .manual else { return }
+        let request = makePhotoRequest(bracket: settings.capture.bracket)
+        let preparation = PhotoPreparation(request)
+        guard preparation != preparedPhoto else { return }
+        preparedPhoto = preparation
+        backend.preparePhotos(request)
     }
 
     private func makeStackRequest(plan: StackPlan, bulb: Bool, noiseReduction: Double) -> StackRequest {
@@ -2526,6 +2635,10 @@ final class CameraModel {
         }
         if DeviceOptions(settings: old) != DeviceOptions(settings: new) {
             backend.apply(options: DeviceOptions(settings: new))
+        }
+        // MANUAL's values decide whether its photos run at minimal processing.
+        if old.capture != new.capture || old.manual != new.manual {
+            preparePhotos()
         }
         let sceneChanged = new.mode == .long && old.longExposure.scene != new.longExposure.scene
         // A scene holds a focus distance and a white balance of its own wherever the person has set none and the
@@ -2709,7 +2822,7 @@ final class CameraModel {
             lensPosition: effectiveFocus.lensPosition,
             mode: settings.mode,
             lensTitles: lensButtons.map(\.selectedLabel),
-            // A choice parked behind a save or a lens switch is where the camera is heading, so the picker keeps the
+            // A choice parked behind a photo or a lens switch is where the camera is heading, so the picker keeps the
             // pick rather than going back to the lens in use and forward again. A parked preset that is no button (the
             // selfie camera, a recall's own zoom, macro) leaves it on the active one.
             lensIndex: pendingPreset.flatMap { parked in lensButtons.firstIndex { $0.id == parked.id } }
@@ -2746,7 +2859,7 @@ final class CameraModel {
             stackedShutter: settings.mode == .manual && shutterIsStacked,
             // The dials' own rule: a photo, a stack or a save locks them; a countdown and a recording don't.
             shotRunning: activity == .capturing || activity == .stacking || activity == .saving,
-            // canChangeMode without the photos still being saved, whose end sends the controls nothing. A mode pick
+            // canChangeMode without the photos still being taken, whose end sends the controls nothing. A mode pick
             // meanwhile is refused and the overlay goes back.
             modeLocked: activity.isBusy || intervalometer != nil,
             manualShutterAllowed: allowsManualShutter
@@ -3370,7 +3483,7 @@ final class CameraModel {
             // A press while the magnifier is on brings the whole frame back.
             if intervalometer != nil || isMagnified { return true }
             guard canCapture else { return false }
-            return photosInFlight == 0 || (pressTakesPlainPhoto && photosInFlight < maxPhotosInFlight)
+            return photosAllowAnotherShot
         case .countdown, .stacking, .recording: return true
         case .capturing, .saving: return intervalometer != nil || (bracketInProgress && !bracketStopping)
         }
@@ -3634,7 +3747,7 @@ final class CameraModel {
         }
     }
 
-    /// The magnifier can come on now: nothing being taken or saved, no sequence between its shots, no lens on its
+    /// The magnifier can come on now: nothing being taken, no sequence between its shots, no lens on its
     /// way, and the Camera Control's overlay closed, whose zoom slider would show the enlarged zoom.
     var canMagnify: Bool {
         magnifierOffered && activity == .idle && intervalometer == nil && !bracketInProgress && photosInFlight == 0
@@ -3840,6 +3953,8 @@ extension CameraModel: CameraBackendDelegate {
         applyCameraControls()
         // A stacked MANUAL shutter, and so the pill, depend on the lens's longest shutter.
         refreshSteadyStatus()
+        // Another lens can cap the processing a photo asks for.
+        preparePhotos()
     }
 
     func cameraBackend(_ backend: CameraBackend, didUpdateReadings readings: LiveReadings) {
@@ -3889,6 +4004,10 @@ extension CameraModel: CameraBackendDelegate {
                 activity = .idle
             }
         }
+    }
+
+    func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool) {
+        if photoOutputReady != isReady { photoOutputReady = isReady }
     }
 
     func cameraBackend(_ backend: CameraBackend, didUpdateRecordingDuration duration: TimeInterval) {
@@ -4034,5 +4153,54 @@ extension CameraModel: CameraBackendDelegate {
             wakeScreen()
         }
         refreshSteadyStatus()
+    }
+}
+
+// MARK: - Photos in progress
+
+/// One photo from its request to its results, as the camera reports on it (PhotoProgress).
+@MainActor
+private final class PhotoInProgress {
+    /// The capture's place in the model's captureOrder.
+    let order: Int
+    /// The camera is done with it: it said so, or the capture ended.
+    var leftCamera = false
+    /// The results are in, so a preview that comes after them is old.
+    var isFinished = false
+    /// The stand-in made from the camera's preview, on the thumbnail until the saved photo takes its place.
+    var preview: CaptureResult?
+    /// What the thumbnail showed before the stand-in went up, for a photo that fails after it.
+    var shownBefore: (capture: CaptureResult?, order: Int)?
+
+    init(order: Int) {
+        self.order = order
+    }
+}
+
+/// What in a photo request decides how the camera prepares for it (CameraBackend.preparePhotos). The rest, such as
+/// the aspect ratio the app crops to or the compression quality, needs nothing set up ahead.
+private struct PhotoPreparation: Equatable {
+    var processedFormat: ProcessedFormat
+    var rawFormat: RawFormat
+    var resolution: PhotoResolution
+    var processing: ProcessingLevel
+    var flash: FlashSetting
+    var livePhoto: Bool
+    var depth: Bool
+    var constantColor: Bool
+    var contentAwareCorrection: Bool
+    var bracket: BracketPlan
+
+    init(_ request: PhotoRequest) {
+        processedFormat = request.processedFormat
+        rawFormat = request.rawFormat
+        resolution = request.resolution
+        processing = request.processing
+        flash = request.flash
+        livePhoto = request.livePhoto
+        depth = request.depth
+        constantColor = request.constantColor
+        contentAwareCorrection = request.contentAwareCorrection
+        bracket = request.bracket
     }
 }

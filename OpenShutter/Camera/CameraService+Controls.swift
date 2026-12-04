@@ -307,6 +307,8 @@ extension CameraService {
             requestTrackedObjects(Self.wantsFocusTracking(options, format: device.activeFormat))
         }
         #endif
+        // Last, once the output has its size, RAW, depth and speed features for these options.
+        preparePhotoOutput()
     }
 
     /// Device locked.
