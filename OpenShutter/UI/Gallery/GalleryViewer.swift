@@ -271,13 +271,16 @@ struct GalleryViewer: View {
             chromeTouches &+= 1
             share(asset)
         } label: {
-            // Copying out of the library can take a moment, an iCloud download longest.
-            if isPreparingShare {
-                ProgressView()
-                    .controlSize(.small)
-            } else {
-                Label("Share", systemImage: "square.and.arrow.up")
-            }
+            // Copying out of the library can take a moment, an iCloud download longest. The glyph keeps its room
+            // under the spinner, so the buttons after it stay in their places.
+            Label("Share", systemImage: "square.and.arrow.up")
+                .opacity(isPreparingShare ? 0 : 1)
+                .overlay {
+                    if isPreparingShare {
+                        ProgressView()
+                            .controlSize(.small)
+                    }
+                }
         }
         .tint(.white)
         .disabled(asset == nil || isPreparingShare)
