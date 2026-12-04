@@ -760,6 +760,9 @@ private struct ToastLayer: View {
 struct ToastCapsule: View {
     let toast: Toast
     let lineLimit: Int
+    /// The gallery viewer passes a text style, so its note grows with the system text size as the rest of the gallery
+    /// does. nil keeps the camera's own label size, which the room a toast keeps above the controls is measured for.
+    var font: Font? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -773,7 +776,7 @@ struct ToastCapsule: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(lineLimit)
         }
-        .font(Theme.labelFont)
+        .font(font ?? Theme.labelFont)
         .foregroundStyle(Theme.primaryText)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)

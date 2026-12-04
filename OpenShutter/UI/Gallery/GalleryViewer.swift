@@ -196,7 +196,8 @@ struct GalleryViewer: View {
     private var noteLayer: some View {
         ZStack {
             if let note {
-                ToastCapsule(toast: note, lineLimit: 2)
+                // Footnote is the camera's 13 pt at the default size, and grows with the system text size.
+                ToastCapsule(toast: note, lineLimit: 2, font: .footnote.weight(.semibold))
                     .padding(.horizontal, 16)
                     .padding(.top, 10)
                     .transition(.opacity)
@@ -313,7 +314,10 @@ struct GalleryViewer: View {
         .accessibilityHint("Shows how the photo was taken.")
         Spacer()
         Button {
-            if let asset { editing = AssetTarget(asset: asset) }
+            guard let asset else { return }
+            // The editor's cover stops the note's timer, so a note still up would come back when the editor closes.
+            note = nil
+            editing = AssetTarget(asset: asset)
         } label: {
             Label("Edit", systemImage: "slider.horizontal.3")
         }
