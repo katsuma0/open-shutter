@@ -3,7 +3,7 @@ import CameraCore
 
 /// The quick settings, laid out like a camera's Q menu: a grid of tiles under the top bar, each a setting's name in
 /// small capitals over its value, large. A value set by hand or a switch that is on is in the accent with its glow,
-/// one the camera picks carries the small A, and one that is off is gray. A tap on a switch flips it. A tap on a tile
+/// one the camera picks reads Auto in white, and one that is off is gray. A tap on a switch flips it. A tap on a tile
 /// with more values opens them in a strip under the grid, grown out of the tile, so the value changes with one more
 /// tap and the picture stays in view; the tile again folds it away. The dots button beside the shutter opens the
 /// panel, and the same button, a tap outside it or a swipe on it puts it away.
@@ -20,6 +20,8 @@ struct QuickSettingsDrawer: View {
     @Bindable var model: CameraModel
     /// Set to show the timer sheet, which the camera screen presents.
     @Binding var timerSheetRequested: Bool
+    /// From the panel's top to the controls' top. Larger labels' taller tiles give way where it runs short.
+    var room: CGFloat = .infinity
     /// The tile whose values are open under the grid.
     @State private var openItem: QuickItem? = nil
     /// The width of one of four columns, so a shorter row keeps the same columns and sits centred under the full ones.
@@ -34,6 +36,7 @@ struct QuickSettingsDrawer: View {
     var body: some View {
         let items = Self.items(model)
         let rows = Self.rows(items)
+        let tileHeight = Self.tileHeight(rows: rows.count, room: room)
         // A tile that leaves with a change of mode or scene takes its values with it.
         let open = openItem.flatMap { items.contains($0) ? $0 : nil }
         VStack(spacing: 8) {
@@ -41,7 +44,9 @@ struct QuickSettingsDrawer: View {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
                     HStack(spacing: Self.spacing) {
                         ForEach(row, id: \.self) { item in
-                            QuickTile(face: Self.face(item, model: model), isOpen: open == item) {
+                            QuickTile(face: Self.face(item, model: model), isOpen: open == item,
+                                      height: tileHeight, opensValues: item.opensValues,
+                                      isSwitch: item.isSwitch) {
                                 tapped(item)
                             }
                             .frame(width: columnWidth > 0 ? columnWidth : nil)
@@ -95,6 +100,17 @@ struct QuickSettingsDrawer: View {
 
     private func close() {
         withAnimation(Theme.spring) { model.isDrawerOpen = false }
+    }
+
+    /// 52 points, a fifth more with Larger labels, unless the taller tiles would run the panel under the controls.
+    /// On an iPhone SE, PHOTO's readout line and MANUAL's chips stay above the lens row while the panel is open, so
+    /// four rows of full Larger labels tiles and the setups' two strips need about 406 points of the 375 there are.
+    private static func tileHeight(rows: Int, room: CGFloat) -> CGFloat {
+        let full = (52 * Theme.labelScale).rounded()
+        guard rows > 0, full > 52 else { return full }
+        // Everything else at its tallest: the gaps between rows, the padding, the setups' two strips and the grabber.
+        let rest = CGFloat(rows - 1) * spacing + 140
+        return max(52, min(full, ((room - rest) / CGFloat(rows)).rounded(.down)))
     }
 
     /// A switch flips and the size takes the other of its two; the rest open their values, and the same tile again
@@ -375,6 +391,17 @@ private let quickGridSpace = "quickSettingsGrid"
 private enum QuickItem: Hashable {
     case timer, format, raw, resolution, whiteBalance, metering, processing, stability, blend, tracking
     case setups, silent, batterySaver, histogram, zebras, peaking, falseColor
+
+    /// VoiceOver can't see what tapped(_:) does with a tile: a switch flips and the size steps on the tap, and the
+    /// rest open their values.
+    var isSwitch: Bool {
+        switch self {
+        case .silent, .batterySaver, .zebras, .falseColor, .tracking: return true
+        default: return false
+        }
+    }
+
+    var opensValues: Bool { !isSwitch && self != .resolution }
 }
 
 // MARK: - Tile
@@ -385,7 +412,7 @@ private enum QuickTone: Equatable {
     case plain
     /// The accent and its glow: on, or set away from the default by hand.
     case set
-    /// White with the small A: the camera picks it.
+    /// White: the camera picks it, and the value says Auto, so no small A beside it.
     case auto
     /// Gray: off.
     case off
@@ -420,18 +447,24 @@ private struct QuickTileContent: Equatable {
 private struct QuickTile: View {
     let face: QuickTileContent
     let isOpen: Bool
+    let height: CGFloat
+    let opensValues: Bool
+    let isSwitch: Bool
     let action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            QuickTileFace(face: face, isOpen: isOpen)
+            QuickTileFace(face: face, isOpen: isOpen, height: height)
         }
         .buttonStyle(TilePressStyle())
         .disabled(!face.isEnabled)
         .accessibilityLabel(face.spokenLabel)
         .accessibilityValue(face.spokenValue ?? face.value)
-        .accessibilityHint(face.hint ?? "")
+        // The top bar's buttons and Settings' choice tiles say the same. A dimmed tile opens nothing.
+        .accessibilityHint(face.hint ?? (opensValues && face.isEnabled
+            ? (isOpen ? "Hides the choices." : HoldMenuText.choicesHint) : ""))
         .accessibilityAddTraits(isOpen ? .isSelected : [])
+        .accessibilityAddTraits(isSwitch ? .isToggle : [])
     }
 }
 
@@ -440,6 +473,7 @@ private struct QuickTile: View {
 private struct QuickTileFace: View {
     let face: QuickTileContent
     let isOpen: Bool
+    let height: CGFloat
 
     var body: some View {
         // Larger labels makes both lines a fifth bigger; the columns still hold them, the value shrinking to fit.
@@ -457,17 +491,15 @@ private struct QuickTileFace: View {
                     .foregroundStyle(Theme.secondaryText)
                     .transition(.opacity)
             } else {
-                AutoMarked(isAuto: face.tone == .auto, size: 10) {
-                    HStack(alignment: .firstTextBaseline, spacing: 2) {
-                        Text(face.value)
-                            .font(.system(size: 17 * scale, weight: .semibold).monospacedDigit())
-                            .contentTransition(still ? .opacity : .numericText())
-                        if let mark = face.mark {
-                            Text(mark)
-                                .font(.system(size: 8 * scale, weight: .bold))
-                                .tracking(0.4)
-                                .transition(.opacity)
-                        }
+                HStack(alignment: .firstTextBaseline, spacing: 2) {
+                    Text(face.value)
+                        .font(.system(size: 17 * scale, weight: .semibold).monospacedDigit())
+                        .contentTransition(still ? .opacity : .numericText())
+                    if let mark = face.mark {
+                        Text(mark)
+                            .font(.system(size: 8 * scale, weight: .bold))
+                            .tracking(0.4)
+                            .transition(.opacity)
                     }
                 }
                 .foregroundStyle(face.tone.color)
@@ -481,9 +513,9 @@ private struct QuickTileFace: View {
         .minimumScaleFactor(0.55)
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        // Low enough for four rows and the setups' two strips to fit an iPhone SE's open frame with Larger labels.
-        .frame(height: (52 * scale).rounded())
+        // A tile cut short to fit a small screen gives up some of its margin, so both lines still fit.
+        .padding(.vertical, height < (52 * scale).rounded() ? 6 : 8)
+        .frame(height: height)
         .tileSurface(isActive: isOpen || face.tone == .set)
         .opacity(face.isEnabled ? 1 : Theme.Dim.off)
         .animation(Theme.snappy, value: face)

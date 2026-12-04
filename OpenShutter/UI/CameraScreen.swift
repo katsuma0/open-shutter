@@ -867,7 +867,8 @@ private struct DrawerLayer: View {
                     .closesPanels(model)
             }
             if isOpen {
-                QuickSettingsDrawer(model: model, timerSheetRequested: $timerSheetRequested)
+                QuickSettingsDrawer(model: model, timerSheetRequested: $timerSheetRequested,
+                                    room: catcherHeight - Self.panelGap)
                     .modifier(PanelHeightReport(furniture: furniture))
                     .padding(.top, Self.panelGap)
                     // With Reduce Motion the drawer fades in place instead of sliding down.
