@@ -19,6 +19,7 @@ struct OpenShutterApp: App {
         ShutterRoute.handler = { route in
             model.isSettingsPresented = false
             model.isDrawerOpen = false
+            CameraPanels.shared.close()
             model.frontRequests &+= 1
             if !model.library.editorHoldsEdit { model.isReviewPresented = false }
             if route == .night { model.openNightFromShortcut() }
