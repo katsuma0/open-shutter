@@ -43,6 +43,9 @@ struct GalleryView: View {
     }
 
     private func open(_ id: String) {
+        // The viewer reports only the pages it swipes to, so a page it reported on the last visit would read as no
+        // change, and the grid would not scroll to it for the zoom back.
+        gridScrollID = nil
         path.append(id)
     }
 }
