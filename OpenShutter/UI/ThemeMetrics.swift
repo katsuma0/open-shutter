@@ -63,7 +63,7 @@ enum TileTone: Hashable {
     case plain
     /// The accent: on, or set away from the default by hand.
     case set
-    /// White with the small A: the camera picks it.
+    /// White: the camera picks it. The value says Auto, so no small A beside it, as on the Q menu's tiles.
     case auto
     /// Gray: off.
     case off
@@ -80,8 +80,7 @@ enum TileTone: Hashable {
     }
 }
 
-/// A tile's value: large, digits monospaced, in the accent when set, gray when off, with the small A when the camera
-/// picks it. It rolls to each new value, or with `rolls` off (an on and off switch) changes crisply in place, as it
+/// A tile's value: large, digits monospaced, in the accent when set and gray when off. It rolls to each new value, or with `rolls` off (an on and off switch) changes crisply in place, as it
 /// does with Reduce Motion. Given its `order` among the choices, it rolls up to a later choice and down to an earlier
 /// one, as a dial turns. The glow is left to the active thing (an open picker's choice, the current tab), so a grid
 /// of lit values stays calm.
@@ -91,8 +90,6 @@ struct TileValue: View {
     let rolls: Bool
     /// The value's place among its choices; nil rolls every change the same way.
     let order: Double?
-    /// The A beside a value keeps the camera chips' proportion to their digits, 7 to 12, as Dynamic Type scales it.
-    @ScaledMetric(relativeTo: .title3) private var mark: CGFloat = 20 * 7 / 12
 
     init(_ text: String, tone: TileTone, rolls: Bool = true, order: Double? = nil) {
         self.text = text
@@ -104,20 +101,14 @@ struct TileValue: View {
     var body: some View {
         // With Reduce Motion, the app's or the system's, a value changes in place.
         let rolls = rolls && !AppearanceStore.shared.reduceMotion
-        HStack(alignment: .firstTextBaseline, spacing: SmallAutoMark.spacing(for: mark)) {
-            Text(text)
-                .font(Theme.Tile.valueFont)
-                .foregroundStyle(Self.color(tone))
-                .contentTransition(Self.transition(rolls: rolls, order: order))
-                .lineLimit(2)
-                .minimumScaleFactor(0.7)
-            if tone == .auto {
-                SmallAutoMark(size: mark)
-                    .transition(.opacity)
-            }
-        }
-        .animation(rolls ? Theme.Motion.roll : nil, value: text)
-        .animation(rolls ? Theme.Motion.roll : nil, value: tone)
+        Text(text)
+            .font(Theme.Tile.valueFont)
+            .foregroundStyle(Self.color(tone))
+            .contentTransition(Self.transition(rolls: rolls, order: order))
+            .lineLimit(2)
+            .minimumScaleFactor(0.7)
+            .animation(rolls ? Theme.Motion.roll : nil, value: text)
+            .animation(rolls ? Theme.Motion.roll : nil, value: tone)
     }
 
     static func color(_ tone: TileTone) -> Color {

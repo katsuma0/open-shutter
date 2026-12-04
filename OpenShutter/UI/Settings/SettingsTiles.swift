@@ -336,7 +336,7 @@ struct SettingsTabBar: View {
 
 /// What every tile shows: its label over its value, on the tile's well. An open tile's label lights with its well,
 /// so it is clear whose picker is under the row. A tile that leads to a page has a chevron; a swatch tile shows its
-/// color beside the value. A tile that can't act here stays where it is, dimmed, with the reason in place of its
+/// color beside the value, unless the value is written in it. A tile that can't act here stays where it is, dimmed, with the reason in place of its
 /// value, as the Q menu writes it.
 struct SettingsTileFace: View {
     let item: SettingsItem?
@@ -942,8 +942,8 @@ private enum SettingsPickerFocus {
 
 // MARK: - Colors
 
-/// A color to choose: the tile shows it beside its name, and its picker is a row of swatches. `extra` goes under
-/// the swatches, as the accent's preview does.
+/// A color to choose: the tile shows it beside its name, or writes the name in it, as the accent's is, and then shows
+/// no dot as well. Its picker is a row of swatches. `extra` goes under the swatches, as the accent's preview does.
 struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
     let item: SettingsItem
     let label: String
@@ -994,7 +994,8 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
             menu.toggle(item)
         } label: {
             SettingsTileFace(item: item, label: label, value: value, tone: tone, isActive: isOpen,
-                             swatch: color(selection), valueColor: valueColor, note: note, isDimmed: !isEnabled,
+                             swatch: valueColor == nil ? color(selection) : nil, valueColor: valueColor, note: note,
+                             isDimmed: !isEnabled,
                              order: options.firstIndex(of: selection).map { Double($0) })
         }
         .buttonStyle(TilePressStyle())
