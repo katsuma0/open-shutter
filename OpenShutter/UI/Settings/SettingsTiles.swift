@@ -165,23 +165,30 @@ struct SettingsTileSection<Content: View>: View {
                     .foregroundStyle(Theme.secondaryText)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .settingsExit))
             }
         }
         .animation(Theme.Motion.rows, value: note)
     }
 }
 
-/// One tab's page: its sections in a scroll of their own. It scrolls to the tile a search led to, and brings a
-/// picker that opened low on the screen into view.
+extension AnyTransition {
+    /// How a picker, a note or a button leaves the grid: a fade over a tenth of a second, done before the tiles
+    /// under it have slid far into its place, so it never shows through them on the way out. Opacity alone, and
+    /// timed by itself, so it is the same with Reduce Motion.
+    static var settingsExit: AnyTransition {
+        .opacity.animation(.easeOut(duration: 0.1))
+    }
+}
+
+/// One tab's page: its sections in a scroll of their own. It scrolls to the tile a search led to, brings a picker
+/// that opens low on the screen into view while it grows, and goes back to its top when its lit tab is tapped. It
+/// tells the menu where it sits in the pager, so the light over the tabs moves with a swipe.
 struct SettingsTabPage<Content: View>: View {
     let tab: SettingsTab
     let content: Content
 
     @Environment(SettingsMenuState.self) private var menu
-    /// The picker this page last scrolled to. A pushed page makes the tab go away and come back, which runs the
-    /// scroll again, and a picker still open from before isn't new then: the place the person left stays.
-    @State private var shownPanel: SettingsItem? = nil
 
     init(_ tab: SettingsTab, @ViewBuilder content: () -> Content) {
         self.tab = tab
@@ -191,62 +198,109 @@ struct SettingsTabPage<Content: View>: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                VStack(alignment: .leading, spacing: 28) {
-                    content
+                VStack(spacing: 0) {
+                    // The very top, above the page's margin, where a tap on the lit tab scrolls back to.
+                    Color.clear
+                        .frame(height: 0)
+                        .id(SettingsPageTop())
+                    VStack(alignment: .leading, spacing: 28) {
+                        content
+                    }
+                    .padding(.horizontal, Theme.Tile.gutter)
+                    .padding(.top, 10)
+                    .padding(.bottom, 36)
                 }
-                .padding(.horizontal, Theme.Tile.gutter)
-                .padding(.top, 10)
-                .padding(.bottom, 36)
             }
             .scrollDismissesKeyboard(.interactively)
+            // Tiles scrolling up fade out under the tabs rather than meeting an edge. The fade is no taller than the
+            // page's top margin, so nothing is faded at rest.
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom)
+                        .frame(height: 10)
+                    Color.black
+                }
+                .ignoresSafeArea(edges: .bottom)
+            }
+            // Where this page sits in the pager, which the light over the tabs follows.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                menu.pageMoved(tab, to: frame)
+            }
             .task(id: menu.pulse) {
                 guard let pulse = menu.pulse, pulse.item.tab == tab else { return }
                 // A beat for the tab to settle in behind the closing search.
                 try? await Task.sleep(for: .milliseconds(120))
                 guard !Task.isCancelled else { return }
-                withAnimation(Theme.Motion.rows) { proxy.scrollTo(pulse.item, anchor: .center) }
+                // A tile whose picker the search opened goes a fifth of the way down, leaving the picker room under
+                // it, so one scroll shows both where centring and then showing the picker took two.
+                let anchor = menu.expanded == pulse.item ? UnitPoint(x: 0.5, y: 0.2) : .center
+                withAnimation(Theme.Motion.rows) { proxy.scrollTo(pulse.item, anchor: anchor) }
             }
-            .task(id: menu.expanded) {
-                guard let item = menu.expanded, item.tab == tab else {
-                    shownPanel = nil
-                    return
+            // A picker opening low on the screen: the page glides to show it while it grows, on the same curve, with
+            // no pause between. A search's picker is the pulse's to show. Coming back from a pushed page changes
+            // nothing here, so the place the person left stays.
+            .onChange(of: menu.expanded) { _, item in
+                guard let item, item.tab == tab, item != menu.pulse?.item else { return }
+                Task { @MainActor in
+                    // Once the picker is laid out, so the scroll knows where it ends.
+                    await Task.yield()
+                    withAnimation(Theme.Motion.grow) {
+                        proxy.scrollTo(SettingsPanelID(item: item), anchor: nil)
+                    }
                 }
-                guard item != shownPanel else { return }
-                shownPanel = item
-                // Once the picker has grown, the least scroll that shows all of it.
-                try? await Task.sleep(for: .milliseconds(320))
-                guard !Task.isCancelled else { return }
-                withAnimation(Theme.Motion.rows) { proxy.scrollTo(SettingsPanelID(item: item), anchor: nil) }
+            }
+            // A tap on this page's lit tab: back to the top.
+            .onChange(of: menu.topRequest) { _, request in
+                guard let request, request.tab == tab else { return }
+                withAnimation(Theme.Motion.rows) { proxy.scrollTo(SettingsPageTop(), anchor: .top) }
             }
         }
     }
 }
 
+/// The id at the very top of a tab's page.
+private struct SettingsPageTop: Hashable {}
+
 // MARK: - Tab bar
 
-/// The tabs across the top: a thin symbol over each name, the current one in the accent with its glow on a wash
-/// that slides from tab to tab. Fixed sizes, as a tab bar's are; at the largest text sizes a touch and hold shows the
-/// tab enlarged.
+/// The tabs across the top: a thin symbol over each name, the lit one in the accent with its glow, over a wash that
+/// moves with the pages. A swipe carries it under the finger, and the lit name changes as the page passes halfway; a
+/// tap further along slides it on its own. Fixed sizes, as a tab bar's are; at the largest text sizes a touch and
+/// hold shows the tab enlarged.
 struct SettingsTabBar: View {
-    let selection: SettingsTab
     let onSelect: (SettingsTab) -> Void
 
-    @Namespace private var indicator
+    @Environment(SettingsMenuState.self) private var menu
+
+    /// Between the tabs, which the wash steps across with them.
+    private static let spacing: CGFloat = 2
 
     var body: some View {
-        HStack(spacing: 2) {
+        let progress = SettingsMenuState.clamped(menu.pageProgress)
+        let lit = Int(progress.rounded())
+        HStack(spacing: Self.spacing) {
             ForEach(SettingsTab.allCases) { tab in
-                tabButton(tab)
+                tabButton(tab, isLit: tab.rawValue == lit)
             }
         }
-        .padding(.horizontal, 12)
+        // One wash for the row, a tab wide, as far along as the pages are.
+        .background {
+            GeometryReader { proxy in
+                let count = CGFloat(SettingsTab.allCases.count)
+                let width = max((proxy.size.width - Self.spacing * (count - 1)) / count, 0)
+                RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
+                    .fill(Theme.Tile.activeFill)
+                    .frame(width: width, height: proxy.size.height)
+                    .offset(x: CGFloat(progress) * (width + Self.spacing))
+            }
+        }
+        // The tiles' margin, so the wash lines up with their edges.
+        .padding(.horizontal, Theme.Tile.gutter)
         .padding(.vertical, 6)
-        .animation(Theme.Motion.tab, value: selection)
     }
 
-    private func tabButton(_ tab: SettingsTab) -> some View {
-        let isOn = tab == selection
-        return Button {
+    private func tabButton(_ tab: SettingsTab, isLit: Bool) -> some View {
+        Button {
             onSelect(tab)
         } label: {
             VStack(spacing: 4) {
@@ -260,31 +314,26 @@ struct SettingsTabBar: View {
                     .lineLimit(1)
                     .minimumScaleFactor(0.7)
             }
-            .foregroundStyle(isOn ? Theme.accent : Theme.secondaryText)
+            .foregroundStyle(isLit ? Theme.accent : Theme.secondaryText)
             .compositingGroup()
-            .accentGlow(isOn)
+            .accentGlow(isLit)
             .frame(maxWidth: .infinity, minHeight: 48)
-            .background {
-                if isOn {
-                    RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
-                        .fill(Theme.Tile.activeFill)
-                        .matchedGeometryEffect(id: "indicator", in: indicator)
-                }
-            }
             .contentShape(Rectangle())
         }
         .buttonStyle(TilePressStyle())
         .accessibilityLabel(tab.title)
-        .accessibilityAddTraits(isOn ? [.isSelected] : [])
+        // VoiceOver hears the tab that has landed, not one a finger is passing.
+        .accessibilityAddTraits(tab == menu.tab ? [.isSelected] : [])
         .accessibilityShowsLargeContentViewer()
     }
 }
 
 // MARK: - Tile faces
 
-/// What every tile shows: its label over its value, on the tile's well. A tile that leads to a page has a chevron;
-/// a swatch tile shows its color beside the value. A tile that can't act here stays where it is, dimmed, with the
-/// reason in place of its value, as the Q menu writes it.
+/// What every tile shows: its label over its value, on the tile's well. An open tile's label lights with its well,
+/// so it is clear whose picker is under the row. A tile that leads to a page has a chevron; a swatch tile shows its
+/// color beside the value. A tile that can't act here stays where it is, dimmed, with the reason in place of its
+/// value, as the Q menu writes it.
 struct SettingsTileFace: View {
     let item: SettingsItem?
     let label: String
@@ -300,13 +349,15 @@ struct SettingsTileFace: View {
     var note: String? = nil
     /// The label, the well and a value without a note step back to Theme.Dim.off.
     var isDimmed = false
+    /// The value's place among its choices, so it rolls up to a later choice and down to an earlier one.
+    var order: Double? = nil
 
     var body: some View {
         let strength = isDimmed ? Theme.Dim.off : 1
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(label)
-                    .tileLabel()
+                    .tileLabel(isLit: isActive)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if leadsToPage {
                     Image(systemName: "chevron.forward")
@@ -337,10 +388,11 @@ struct SettingsTileFace: View {
                             .foregroundStyle(valueColor)
                             .lineLimit(2)
                             .minimumScaleFactor(0.7)
-                            .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
+                            .contentTransition(TileValue.transition(rolls: !AppearanceStore.shared.reduceMotion,
+                                                                    order: order))
                             .animation(AppearanceStore.shared.reduceMotion ? nil : Theme.Motion.roll, value: value)
                     } else {
-                        TileValue(value, tone: tone, rolls: rolls)
+                        TileValue(value, tone: tone, rolls: rolls, order: order)
                     }
                 }
                 .opacity(strength)
@@ -356,8 +408,9 @@ struct SettingsTileFace: View {
     }
 }
 
-/// Lights a tile for a moment when a search leads to it: an accent wash and rim that fade in and out. Opacity
-/// alone, so it shows the same with Reduce Motion.
+/// Lights a tile for a moment when a search leads to it: the accent's wash, as an open tile has it, fading in and
+/// out. No outline, since the tiles carry none as ornament; Increase Contrast keeps the rim every tile has there.
+/// Opacity alone, so it shows the same with Reduce Motion.
 private struct SettingsTilePulse: ViewModifier {
     let item: SettingsItem?
 
@@ -369,9 +422,8 @@ private struct SettingsTilePulse: ViewModifier {
         let pulse = item != nil && menu?.pulse?.item == item ? menu?.pulse : nil
         content
             .overlay {
-                let shape = RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
-                shape.fill(Theme.accent.opacity(0.22))
-                    .overlay(shape.strokeBorder(Theme.accent, lineWidth: 1.5))
+                RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
+                    .fill(Theme.Tile.activeFill)
                     .opacity(lit ? 1 : 0)
                     .allowsHitTesting(false)
                     .accessibilityHidden(true)
@@ -423,7 +475,7 @@ extension View {
 // MARK: - Switches
 
 /// A setting that is on or off: a tap switches it, the value saying On in the accent or Off in gray, with no
-/// switch drawn beside it.
+/// switch drawn beside it. The tap also folds any open picker, as every tap does in the Q menu.
 struct SettingsToggleTile: View {
     let item: SettingsItem
     let label: String
@@ -435,6 +487,8 @@ struct SettingsToggleTile: View {
     /// What it does where the name says too little; VoiceOver's hint.
     var hint: String? = nil
     let action: () -> Void
+
+    @Environment(SettingsMenuState.self) private var menu
 
     init(_ item: SettingsItem, _ label: String, isOn: Bool, spoken: String? = nil, isEnabled: Bool = true,
          reason: String? = nil, hint: String? = nil, action: @escaping () -> Void) {
@@ -462,6 +516,9 @@ struct SettingsToggleTile: View {
         let note = isEnabled ? nil : reason
         Button {
             Haptics.tap()
+            // First, so a picker left open on a dimmed tile (a search can open one) is shut before this switch wakes
+            // the tile, rather than springing open under it.
+            menu.close()
             // Tiles that depend on the switch dim and light with it.
             withAnimation(Theme.Motion.rows) { action() }
         } label: {
@@ -482,7 +539,8 @@ struct SettingsToggleTile: View {
 // MARK: - Choices
 
 /// A setting with choices: the tile shows the one in use, and a tap grows a picker out of it, a strip of every
-/// choice, so one more tap sets it with nothing pushed. `extra` goes in the picker under the strip.
+/// choice, so one more tap sets it with nothing pushed. `extra` goes in the picker under the strip. A tile that
+/// `flips` has two choices and no picker: a tap takes the other, as the Q menu's size tile does.
 struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
     let item: SettingsItem
     let label: String
@@ -499,6 +557,9 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
     var hint: String?
     /// A selection tick on each pick. Off for a choice that plays its own feedback, such as the haptics strength.
     var ticks: Bool
+    /// Only for two choices that are the same on every iPhone, so the tile never flips on one phone and opens a
+    /// picker on another.
+    var flips: Bool
     let onSelect: (Value) -> Void
     let extra: Extra
 
@@ -507,7 +568,8 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
     init(_ item: SettingsItem, _ label: String, options: [Value], selection: Value,
          title: @escaping (Value) -> String, tone: TileTone, spoken: String? = nil,
          detail: String? = nil, isEnabled: Bool = true, reason: String? = nil, hint: String? = nil,
-         ticks: Bool = true, onSelect: @escaping (Value) -> Void, @ViewBuilder extra: () -> Extra) {
+         ticks: Bool = true, flips: Bool = false, onSelect: @escaping (Value) -> Void,
+         @ViewBuilder extra: () -> Extra) {
         self.item = item
         self.label = label
         self.options = options
@@ -520,26 +582,31 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
         self.reason = reason
         self.hint = hint
         self.ticks = ticks
+        self.flips = flips
         self.onSelect = onSelect
         self.extra = extra()
     }
 
     var body: some View {
-        let isOpen = menu.isOpen(item) && isEnabled
+        let isOpen = !flips && menu.isOpen(item) && isEnabled
         let value = title(selection)
         let note = isEnabled ? nil : reason
         Button {
-            menu.toggle(item)
+            if flips {
+                flip()
+            } else {
+                menu.toggle(item)
+            }
         } label: {
             SettingsTileFace(item: item, label: label, value: value, tone: tone, isActive: isOpen, note: note,
-                             isDimmed: !isEnabled)
+                             isDimmed: !isEnabled, order: options.firstIndex(of: selection).map { Double($0) })
         }
         .buttonStyle(TilePressStyle())
         .disabled(!isEnabled)
         .id(item)
         .accessibilityLabel(spoken ?? label)
         .accessibilityValue(note.map { "\(value), \($0)" } ?? value)
-        .accessibilityHint(hint ?? (isOpen ? "Hides the choices." : "Shows the choices."))
+        .accessibilityHint(hint ?? defaultHint(isOpen: isOpen))
         .settingsRevealFocus(item)
         // Swipe up or down steps through the choices without opening the picker, while the tile can act.
         .accessibilityAdjustableAction { direction in
@@ -574,15 +641,35 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
         if ticks { Haptics.tick() }
         withAnimation(Theme.Motion.rows) { onSelect(value) }
     }
+
+    /// The choice a flip takes: the other of two, or the next along should there ever be more. nil with nothing to
+    /// take.
+    private var flipped: Value? {
+        guard options.count > 1 else { return nil }
+        guard let index = options.firstIndex(of: selection) else { return options.first }
+        return options[(index + 1) % options.count]
+    }
+
+    /// A tap on a two-way tile moves the menu on from any open picker, as every tap in the Q menu does, and takes
+    /// the other choice with its tick; the value rolls to it in place.
+    private func flip() {
+        menu.close()
+        if let next = flipped { pick(next) }
+    }
+
+    private func defaultHint(isOpen: Bool) -> String {
+        if flips, let next = flipped { return "Switches to \(title(next))." }
+        return isOpen ? "Hides the choices." : "Shows the choices."
+    }
 }
 
 extension SettingsChoiceTile where Extra == EmptyView {
     init(_ item: SettingsItem, _ label: String, options: [Value], selection: Value,
          title: @escaping (Value) -> String, tone: TileTone, spoken: String? = nil,
          detail: String? = nil, isEnabled: Bool = true, reason: String? = nil, hint: String? = nil,
-         ticks: Bool = true, onSelect: @escaping (Value) -> Void) {
+         ticks: Bool = true, flips: Bool = false, onSelect: @escaping (Value) -> Void) {
         self.init(item, label, options: options, selection: selection, title: title, tone: tone, spoken: spoken,
-                  detail: detail, isEnabled: isEnabled, reason: reason, hint: hint, ticks: ticks,
+                  detail: detail, isEnabled: isEnabled, reason: reason, hint: hint, ticks: ticks, flips: flips,
                   onSelect: onSelect) {
             EmptyView()
         }
@@ -594,8 +681,8 @@ struct SettingsPanelID: Hashable {
     let item: SettingsItem
 }
 
-/// The picker under a tile: as wide as the grid, on the open tile's wash, growing down out of the tile's row and
-/// folding back into it. With Reduce Motion it appears in place.
+/// The picker under a tile: as wide as the grid, on the open tile's wash, growing down out of the tile's row. It
+/// leaves in a quick fade, before the tiles under it slide up. With Reduce Motion it appears in place.
 struct SettingsTilePanel<Content: View>: View {
     let item: SettingsItem
     let content: Content
@@ -614,9 +701,10 @@ struct SettingsTilePanel<Content: View>: View {
         .tileSurface(isActive: true)
         .id(SettingsPanelID(item: item))
         .gridSpan(.panel)
-        .transition(Theme.Motion.still
-                    ? AnyTransition.opacity
-                    : AnyTransition.scale(scale: 0.94, anchor: .top).combined(with: .opacity))
+        .transition(.asymmetric(insertion: Theme.Motion.still
+                                    ? AnyTransition.opacity
+                                    : AnyTransition.scale(scale: 0.94, anchor: .top).combined(with: .opacity),
+                                removal: .settingsExit))
     }
 }
 
@@ -684,12 +772,15 @@ private struct SettingsSegments<Value: Hashable>: View {
 }
 
 /// Values in a row that scrolls sideways, like a camera's dial: a tap sets one, and the chosen one rolls to the
-/// middle. The row runs to the picker's edges and fades out there.
+/// middle, its wash sliding over from the last as the short segments' does. The row runs to the picker's edges and
+/// fades out there.
 private struct SettingsValueStrip<Value: Hashable>: View {
     let options: [Value]
     let selection: Value
     let title: (Value) -> String
     let onSelect: (Value) -> Void
+
+    @Namespace private var lit
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -707,7 +798,16 @@ private struct SettingsValueStrip<Value: Hashable>: View {
                                 .accentGlow(isOn)
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: 44)
-                                .background(isOn ? Theme.Tile.activeFill : Theme.Tile.trackFill, in: Capsule())
+                                .background {
+                                    // Every value keeps its well; the one wash travels between them.
+                                    Capsule()
+                                        .fill(Theme.Tile.trackFill)
+                                    if isOn {
+                                        Capsule()
+                                            .fill(Theme.Tile.activeFill)
+                                            .matchedGeometryEffect(id: "lit", in: lit)
+                                    }
+                                }
                                 .contentShape(Capsule())
                         }
                         .buttonStyle(TilePressStyle())
@@ -791,7 +891,8 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
             menu.toggle(item)
         } label: {
             SettingsTileFace(item: item, label: label, value: value, tone: tone, isActive: isOpen,
-                             swatch: color(selection), valueColor: valueColor, note: note, isDimmed: !isEnabled)
+                             swatch: color(selection), valueColor: valueColor, note: note, isDimmed: !isEnabled,
+                             order: options.firstIndex(of: selection).map { Double($0) })
         }
         .buttonStyle(TilePressStyle())
         .disabled(!isEnabled)

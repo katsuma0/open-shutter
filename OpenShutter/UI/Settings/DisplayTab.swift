@@ -77,7 +77,7 @@ private struct ViewfinderTiles: View {
                     .padding(Theme.Tile.padding)
                     .tileSurface()
                     .gridSpan(.wide)
-                    .transition(.opacity)
+                    .transition(.asymmetric(insertion: .opacity, removal: .settingsExit))
             }
         }
     }
@@ -126,7 +126,7 @@ private struct SettingsAccentSwatch: View {
             .frame(width: 26, height: 26)
             .padding(4)
             .overlay(Circle().strokeBorder(color, lineWidth: 2).opacity(isOn ? 1 : 0))
-            .animation(Theme.fade, value: isOn)
+            .animation(Theme.Motion.fade, value: isOn)
     }
 }
 
@@ -180,7 +180,7 @@ private struct FalseColorLegend: View {
                 Text("White")
             }
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(Theme.secondaryText)
         }
         .padding(.vertical, 4)
         .accessibilityElement(children: .ignore)
@@ -233,7 +233,7 @@ private struct AccentPreviewStrip: View {
         .background(Theme.background, in: RoundedRectangle(cornerRadius: Theme.Radius.small, style: .continuous))
         // The camera's shade of each accent, as it is drawn on black.
         .environment(\.colorScheme, .dark)
-        .animation(Theme.fade, value: mode)
+        .animation(Theme.Motion.fade, value: mode)
         .accessibilityHidden(true)
     }
 

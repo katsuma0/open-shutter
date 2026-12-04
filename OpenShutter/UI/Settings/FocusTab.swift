@@ -117,7 +117,7 @@ private struct SettingsPeakingSwatch: View {
             .frame(width: 26, height: 26)
             .padding(4)
             .overlay(Circle().strokeBorder(Theme.accent, lineWidth: 2).opacity(isOn ? 1 : 0))
-            .animation(Theme.fade, value: isOn)
+            .animation(Theme.Motion.fade, value: isOn)
     }
 
     /// The color the overlay draws edges in.

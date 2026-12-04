@@ -80,10 +80,11 @@ private struct HapticTiles: View {
             }
             SettingsToggleTile(.selectionTicks, "Selection ticks", model: model, setting: \.controls.dialTicks,
                                isEnabled: controls.haptics, reason: "Haptics off")
+            // Two ways to tick on every iPhone, so a tap switches between them.
             SettingsChoiceTile(.zoomTicks, "Zoom ticks", options: ZoomTickStyle.allCases,
                                selection: controls.zoomTicks, title: \.title,
                                tone: controls.zoomTicks == CameraSettings.default.controls.zoomTicks ? .plain : .set,
-                               isEnabled: controls.haptics, reason: "Haptics off") { style in
+                               isEnabled: controls.haptics, reason: "Haptics off", flips: true) { style in
                 model.updateSettings { $0.controls.zoomTicks = style }
             }
         }

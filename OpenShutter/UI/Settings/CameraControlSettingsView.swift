@@ -49,6 +49,7 @@ struct CameraControlItemsView: View {
             } footer: {
                 SettingsFooter([Self.includedNote(count: chosen.count, limit: limit)])
             }
+            .listRowBackground(Theme.Tile.fill)
 
             if !others.isEmpty {
                 Section {
@@ -83,9 +84,13 @@ struct CameraControlItemsView: View {
                         Text("Remove a control above to add another.")
                     }
                 }
+                .listRowBackground(Theme.Tile.fill)
             }
         }
         .environment(\.editMode, $editMode)
+        // The menu's black and tile gray, rather than the sheet's own grays, so the page reads as part of Settings.
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Camera Control")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear(perform: removeDuplicates)

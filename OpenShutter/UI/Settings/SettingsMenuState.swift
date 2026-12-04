@@ -207,18 +207,26 @@ struct SettingsPulse: Equatable {
     let id = UUID()
 }
 
-/// What the menu is showing: the tab, the one picker open under its tile, and the tile a search led to. One per
-/// sheet, in the environment, so a tile reads only the part it needs.
+/// A tap on the tab already lit, which its page answers by going back to its top. Its own value each time, so a
+/// second tap scrolls again.
+struct SettingsTopRequest: Equatable {
+    let tab: SettingsTab
+    let id = UUID()
+}
+
+/// What the menu is showing: the tab, where the pages are between tabs, the one picker open under its tile, and the
+/// tile a search led to. One per sheet, in the environment, so a tile reads only the part it needs.
 @MainActor
 @Observable
 final class SettingsMenuState {
-    /// The tab on screen. A picker open on another tab closes, so coming back finds the tiles as they were left.
+    /// The tab on screen. A picker open on another tab closes, so coming back finds the tiles as they were left. The
+    /// tick belongs to the light over the tabs: a page passing halfway plays it, or the tap that asked for the tab,
+    /// so the tab plays none as it lands.
     var tab: SettingsTab {
         didSet {
             guard tab != oldValue else { return }
             Self.lastTab = tab
             if let open = expanded, open.tab != tab { expanded = nil }
-            Haptics.tick()
         }
     }
 
@@ -226,6 +234,28 @@ final class SettingsMenuState {
     private(set) var expanded: SettingsItem? = nil
     /// The tile a search led to, lit for a moment.
     private(set) var pulse: SettingsPulse? = nil
+
+    /// Where the pager is, in pages: 0 with Shoot in place, 5 with Setup, and between while a page slides. The light
+    /// over the tabs follows it, so it moves with a finger rather than after the page lands. Only the tab bar reads
+    /// it, so nothing else is drawn again as it moves.
+    private(set) var pageProgress: Double = 0
+    /// A tap on the lit tab, for its page to answer.
+    private(set) var topRequest: SettingsTopRequest? = nil
+
+    /// Where the pager sits on screen, which a page's place is measured against. Both are global, so the sheet's own
+    /// motion moves them alike and leaves the measure as it was.
+    @ObservationIgnored private var pagerFrame = CGRect.zero
+    /// The page that reported last, measured again when the pager moves on its own.
+    @ObservationIgnored private var lastPage: (tab: SettingsTab, frame: CGRect)? = nil
+    /// Where the pages last said they were, and the tab that lit. Ticks are judged against these rather than against
+    /// pageProgress, which the safety net also moves.
+    @ObservationIgnored private var lastReport: Double = 0
+    @ObservationIgnored private var reportedTab = 0
+    /// When a report last moved, so the safety net leaves alone pages that are still under a finger or settling.
+    @ObservationIgnored private var lastMove: ContinuousClock.Instant? = nil
+    /// Until when the pages' reports leave the light and the ticks alone. A tap ticks as it is made, and the slide it
+    /// starts is the safety net's to animate, on the tab curve as before, with no second tick as it passes halfway.
+    @ObservationIgnored private var quietUntil = ContinuousClock.now
 
     /// Settings opens on the tab it was closed on, while the app runs, as a camera's menu does.
     private static var lastTab: SettingsTab = .shoot
@@ -244,6 +274,8 @@ final class SettingsMenuState {
         } else {
             tab = Self.lastTab
         }
+        // The light starts on the tab, with nothing to slide from.
+        placeLight(on: tab)
     }
 
     func isOpen(_ item: SettingsItem) -> Bool { expanded == item }
@@ -261,13 +293,17 @@ final class SettingsMenuState {
     }
 
     /// A search result: the tile's tab, its picker open where it has one, and a brief light on the tile. The tab
-    /// changes without a slide, behind the search that is closing.
+    /// changes without a slide, behind the search that is closing, and ticks if it is another tab, as a tap there
+    /// would.
     func reveal(_ item: SettingsItem, opening: Bool) {
+        if item.tab != tab { Haptics.tick() }
         var instant = Transaction(animation: nil)
         instant.disablesAnimations = true
         withTransaction(instant) {
             tab = item.tab
             expanded = opening ? item : nil
+            // The tab's light is already in place when the search has faded.
+            placeLight(on: item.tab)
         }
         pulse = SettingsPulse(item: item)
     }
@@ -275,5 +311,94 @@ final class SettingsMenuState {
     /// The light has gone out. A newer search's pulse stays.
     func pulseEnded(_ ended: SettingsPulse) {
         if pulse == ended { pulse = nil }
+    }
+
+    // MARK: Tabs and the light over them
+
+    /// A page within the tabs, so one bouncing at either end carries the light no further than the end tab.
+    static func clamped(_ progress: Double) -> Double {
+        min(max(progress, 0), Double(SettingsTab.allCases.count - 1))
+    }
+
+    /// A tap on a tab ticks once, as it is made. The pages' reports stay quiet while the slide it starts runs, for a
+    /// little longer than Theme.Motion.tab takes.
+    func tickForTap() {
+        Haptics.tick()
+        quietUntil = .now.advanced(by: .milliseconds(400))
+    }
+
+    /// A tap on the lit tab.
+    func requestTop() {
+        topRequest = SettingsTopRequest(tab: tab)
+    }
+
+    /// Where the pager sits on screen. The page that reported last is measured again against it, in case it reported
+    /// against the old place. The light only moves, with no slide and no tick, since the page's own next report is
+    /// the one to trust; during a tap's slide it stays with the slide.
+    func pagerMoved(to frame: CGRect) {
+        pagerFrame = frame
+        guard ContinuousClock.now >= quietUntil, let lastPage,
+              let progress = place(of: lastPage.tab, frame: lastPage.frame),
+              abs(progress - pageProgress) > 0.001 else { return }
+        pageProgress = progress
+    }
+
+    /// Where a page sits on screen, reported as it moves. Every page on the pager gives the same answer, so any of
+    /// them can report. The light moves with each report, and ticks as a page passes halfway, like a dial's detent.
+    /// A report a page or more from the last is a jump (a search, or a tap further along), which slides the light
+    /// there with no tick, since the search or the tap played one. One more than a quarter page from the last slides
+    /// there too: it comes from a pager that reports only where a slide ends. While a tap's slide runs, a report only
+    /// notes where the pages are.
+    func pageMoved(_ page: SettingsTab, to frame: CGRect) {
+        lastPage = (page, frame)
+        guard let progress = place(of: page, frame: frame) else { return }
+        let now = ContinuousClock.now
+        let quiet = now < quietUntil
+        let step = progress - lastReport
+        lastReport = progress
+        if abs(step) > 0.001 { lastMove = now }
+        let lit = Int(Self.clamped(progress).rounded())
+        if lit != reportedTab {
+            reportedTab = lit
+            if abs(step) < 1, !quiet { Haptics.tick() }
+        }
+        guard !quiet, abs(progress - pageProgress) > 0.001 else { return }
+        if abs(step) > 0.25 {
+            withAnimation(Theme.Motion.tab) { pageProgress = progress }
+        } else {
+            pageProgress = progress
+        }
+    }
+
+    /// The tab has changed: a page has landed, or a tap asked for it. A light the pages haven't brought there goes
+    /// there now: a tap's slide, or a pager that reports nothing or stops short, which gets a tick here if no report
+    /// took it past halfway, so the bar works as it did before the pages reported. Pages that moved a moment ago are
+    /// still under a finger or settling and bring the light themselves, so a pager that commits its tab before the
+    /// page lands is left to them. The caller animates it.
+    func lightLanded(on tab: SettingsTab) {
+        let target = Double(tab.rawValue)
+        guard abs(pageProgress - target) > 0.01 else { return }
+        let now = ContinuousClock.now
+        let tapped = now < quietUntil
+        if !tapped, let lastMove, lastMove.duration(to: now) < .milliseconds(100) { return }
+        if !tapped, reportedTab != tab.rawValue { Haptics.tick() }
+        reportedTab = tab.rawValue
+        pageProgress = target
+    }
+
+    /// Where the pages are, in pages, by one page's frame: its index, less how many page widths it sits right of the
+    /// pager. Nil for a frame off the pager (a page laid out before it is placed, or the pager not yet measured),
+    /// which says nothing about where the pages are.
+    private func place(of page: SettingsTab, frame: CGRect) -> Double? {
+        let pager = pagerFrame
+        guard pager.width > 1, abs(frame.width - pager.width) < 1, abs(frame.minY - pager.minY) < 4 else { return nil }
+        return Double(page.rawValue) - Double((frame.minX - pager.minX) / pager.width)
+    }
+
+    /// The light straight on a tab, with nothing to slide from.
+    private func placeLight(on tab: SettingsTab) {
+        pageProgress = Double(tab.rawValue)
+        lastReport = Double(tab.rawValue)
+        reportedTab = tab.rawValue
     }
 }

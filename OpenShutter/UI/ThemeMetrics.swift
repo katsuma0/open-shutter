@@ -82,19 +82,23 @@ enum TileTone: Hashable {
 
 /// A tile's value: large, digits monospaced, in the accent when set, gray when off, with the small A when the camera
 /// picks it. It rolls to each new value, or with `rolls` off (an on and off switch) changes crisply in place, as it
-/// does with Reduce Motion. The glow is left to the active thing (an open picker's choice, the current tab), so a
-/// grid of lit values stays calm.
+/// does with Reduce Motion. Given its `order` among the choices, it rolls up to a later choice and down to an earlier
+/// one, as a dial turns. The glow is left to the active thing (an open picker's choice, the current tab), so a grid
+/// of lit values stays calm.
 struct TileValue: View {
     let text: String
     let tone: TileTone
     let rolls: Bool
+    /// The value's place among its choices; nil rolls every change the same way.
+    let order: Double?
     /// The A beside a value keeps the camera chips' proportion to their digits, 7 to 12, as Dynamic Type scales it.
     @ScaledMetric(relativeTo: .title3) private var mark: CGFloat = 20 * 7 / 12
 
-    init(_ text: String, tone: TileTone, rolls: Bool = true) {
+    init(_ text: String, tone: TileTone, rolls: Bool = true, order: Double? = nil) {
         self.text = text
         self.tone = tone
         self.rolls = rolls
+        self.order = order
     }
 
     var body: some View {
@@ -104,7 +108,7 @@ struct TileValue: View {
             Text(text)
                 .font(Theme.Tile.valueFont)
                 .foregroundStyle(Self.color(tone))
-                .contentTransition(rolls ? .numericText() : .identity)
+                .contentTransition(Self.transition(rolls: rolls, order: order))
                 .lineLimit(2)
                 .minimumScaleFactor(0.7)
             if tone == .auto {
@@ -123,16 +127,25 @@ struct TileValue: View {
         case .plain, .auto: return Theme.primaryText
         }
     }
+
+    /// How a value changes: in place, or rolling, up or down by its order where one is given. A value drawn in a
+    /// color of its own, as the accent's name is, rolls the same way.
+    static func transition(rolls: Bool, order: Double?) -> ContentTransition {
+        guard rolls else { return .identity }
+        guard let order else { return .numericText() }
+        return .numericText(value: order)
+    }
 }
 
 extension View {
-    /// A tile's label: small, in spaced capitals, gray. Up to two lines, so a long name wraps rather than clips.
+    /// A tile's label: small, in spaced capitals, gray, or in the accent while `isLit`, as an open tile's name is
+    /// with its well. Up to two lines, so a long name wraps rather than clips.
     @MainActor
-    func tileLabel() -> some View {
+    func tileLabel(isLit: Bool = false) -> some View {
         font(Theme.Tile.labelFont)
             .tracking(Theme.smallCapsTracking)
             .textCase(.uppercase)
-            .foregroundStyle(Theme.secondaryText)
+            .foregroundStyle(isLit ? Theme.accent : Theme.secondaryText)
             .lineLimit(2)
             .minimumScaleFactor(0.85)
     }

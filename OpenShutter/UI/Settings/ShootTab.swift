@@ -60,8 +60,10 @@ private struct PhotoTiles: View {
                                reason: TileReason.notOnCamera) { picked in
                 model.setRawFormat(picked)
             }
+            // 12 MP and 48 MP on every iPhone, so a tap switches between them, as the Q menu's size tile does.
             SettingsChoiceTile(.resolution, "Resolution", options: PhotoResolution.offered, selection: resolution,
-                               title: \.title, tone: resolution == freshResolution ? .plain : .set) { picked in
+                               title: \.title, tone: resolution == freshResolution ? .plain : .set,
+                               flips: true) { picked in
                 model.setPhotoResolution(picked)
             }
             SettingsChoiceTile(.processing, "Processing",
@@ -208,6 +210,7 @@ private struct PhotoDetailTiles: View {
                 SettingsWideButton(title: "Allow location access", symbol: "arrow.up.forward.app") {
                     model.openAppSettings()
                 }
+                .transition(.asymmetric(insertion: .opacity, removal: .settingsExit))
             }
         }
     }
@@ -237,7 +240,11 @@ struct PhotoDetailsView: View {
             } footer: {
                 Text("Written into every photo and video.")
             }
+            .listRowBackground(Theme.Tile.fill)
         }
+        // The menu's black and tile gray, rather than the sheet's own grays, so the page reads as part of Settings.
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
         .navigationTitle(SettingsPage.photoDetails.title)
         .navigationBarTitleDisplayMode(.inline)
     }

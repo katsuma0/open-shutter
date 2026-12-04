@@ -216,9 +216,10 @@ extension SettingsSearchEntry {
     ]
 }
 
-/// What a search shows in place of the tabs: the matching settings, best first, each beside the tab and group it is
-/// in. A tap on a tile's setting ends the search on that tile, with its picker open where it has one; one on a page
-/// opens the page. A gray line above them says where the camera holds what was typed, or that nothing matches.
+/// What a search shows over the tabs: the matching settings, best first, as tiles on the camera's black, each name
+/// over where it lives. A tap on a tile's setting ends the search on that tile, with its picker open where it has
+/// one; one on a page opens the page. A gray line above them says where the camera holds what was typed, or that
+/// nothing matches.
 struct SettingsSearchResults: View {
     let query: String
     let model: CameraModel
@@ -227,36 +228,27 @@ struct SettingsSearchResults: View {
     var body: some View {
         let hits = SettingsSearchEntry.hits(for: query, on: model)
         let message = Self.message(for: query, found: !hits.isEmpty)
-        List {
-            if let message {
-                Section {
+        ScrollView {
+            LazyVStack(alignment: .leading, spacing: Theme.Tile.spacing) {
+                if let message {
                     Text(message)
                         .font(.footnote)
                         .foregroundStyle(Theme.secondaryText)
-                        .listRowBackground(Color.clear)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 4)
+                        .padding(.bottom, 4)
+                }
+                ForEach(hits) { entry in
+                    SettingsSearchRow(entry: entry, reveal: reveal)
                 }
             }
-            if !hits.isEmpty {
-                Section {
-                    ForEach(hits) { entry in
-                        switch entry.target {
-                        case .page(let page):
-                            NavigationLink(value: page) {
-                                LabeledContent(entry.title, value: entry.place)
-                            }
-                        case .tile:
-                            Button {
-                                reveal(entry)
-                            } label: {
-                                LabeledContent(entry.title, value: entry.place)
-                                    .contentShape(Rectangle())
-                            }
-                            .foregroundStyle(.primary)
-                        }
-                    }
-                }
-            }
+            .padding(.horizontal, Theme.Tile.gutter)
+            .padding(.top, 10)
+            .padding(.bottom, 36)
         }
+        .scrollDismissesKeyboard(.immediately)
+        // Opaque, so the tabs waiting underneath never show through.
+        .background(Theme.background.ignoresSafeArea())
     }
 
     /// Where the camera holds what was typed, or, with nothing found, that no setting matches. Spaces alone say
@@ -266,5 +258,54 @@ struct SettingsSearchResults: View {
         let typed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !found, !typed.isEmpty else { return nil }
         return "No setting matches \u{201C}\(typed)\u{201D}."
+    }
+}
+
+/// One result, built like a tile: the setting's name in white over where it lives, in the tiles' small gray
+/// capitals. A result that opens a page has the thin chevron its tile has.
+private struct SettingsSearchRow: View {
+    let entry: SettingsSearchEntry
+    let reveal: (SettingsSearchEntry) -> Void
+
+    var body: some View {
+        switch entry.target {
+        case .page(let page):
+            NavigationLink(value: page) {
+                face(leadsToPage: true)
+            }
+            .buttonStyle(TilePressStyle())
+            .accessibilityHint("Opens \(page.title).")
+        case .tile:
+            Button {
+                reveal(entry)
+            } label: {
+                face(leadsToPage: false)
+            }
+            .buttonStyle(TilePressStyle())
+        }
+    }
+
+    private func face(leadsToPage: Bool) -> some View {
+        HStack(spacing: 10) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text(entry.title)
+                    .font(Theme.Tile.choiceFont)
+                    .foregroundStyle(Theme.primaryText)
+                    .multilineTextAlignment(.leading)
+                Text(entry.place)
+                    .tileLabel()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if leadsToPage {
+                Image(systemName: "chevron.forward")
+                    .font(.caption2.weight(.light))
+                    .foregroundStyle(Theme.tertiaryText)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(Theme.Tile.padding)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .tileSurface()
+        .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
     }
 }
