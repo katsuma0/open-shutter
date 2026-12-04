@@ -47,7 +47,13 @@ extension CameraService {
 
     nonisolated func applyWhiteBalance() {
         guard let device = activeCamera?.device, !stackInProgress, Self.lockForChanges(device) else { return }
-        defer { device.unlockForConfiguration() }
+        let wasLocked = device.whiteBalanceMode == .locked
+        defer {
+            device.unlockForConfiguration()
+            // A photo leaves constant color out while the white balance is locked, so the camera prepares again
+            // when that changes.
+            if (device.whiteBalanceMode == .locked) != wasLocked { preparePhotoOutput() }
+        }
         let customGains = device.isLockingWhiteBalanceWithCustomDeviceGainsSupported
             && device.isWhiteBalanceModeSupported(.locked)
         switch whiteBalanceRequest {
@@ -222,13 +228,19 @@ extension CameraService {
         let wanted = MagnifierMath.deviceZoom(base: baseZoom(of: device), power: focusMagnification, range: range)
         let factor = CGFloat(depthSafeZoom(wanted, device: device, within: range))
         guard Self.lockForChanges(device) else { return }
-        defer { device.unlockForConfiguration() }
+        let restedAtOne = device.videoZoomFactor == 1 && !device.isRampingVideoZoom
+        var cutToOne = false
         if let rate, rate.isFinite, rate > 0 {
             device.ramp(toVideoZoomFactor: factor, withRate: rate)
         } else if device.isRampingVideoZoom || abs(device.videoZoomFactor - factor) > 0.0001 {
             device.videoZoomFactor = factor
+            cutToOne = factor == 1 && !restedAtOne
         }
+        device.unlockForConfiguration()
         appliedZoomTarget = zoomTarget
+        // Bayer RAW is only prepared at exactly 1x, so a cut that lands there prepares again; a glide does it when it
+        // ends (observeDevice). preparePhotoOutput does nothing when nothing changed.
+        if cutToOne { preparePhotoOutput() }
     }
 
     /// The zoom photos are taken at on `device`: the target, inside the lens's range. While the focus magnifier is on

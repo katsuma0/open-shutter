@@ -276,8 +276,10 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         }
         let captured = CapturedPhoto(data: data, isRaw: photo.isRawPhoto, sequence: photo.sequenceCount,
                                      facts: ExposureFacts(photo), metadata: metadata)
-        // The processed photo shows the shot as it is saved. A DNG's own preview stands in only for RAW alone.
-        let standsForShot = !photo.isRawPhoto || photo.resolvedSettings.photoDimensions.width <= 0
+        // The processed photo shows the shot as it is saved. A DNG's own preview stands in only for RAW alone. A
+        // bracket's thumbnail ends on its last frame, the newest result, so that frame stands in for it.
+        let lastFrame = photo.sequenceCount == 0 || photo.sequenceCount == shot.record.context.bracket?.count
+        let standsForShot = lastFrame && (!photo.isRawPhoto || photo.resolvedSettings.photoDimensions.width <= 0)
         let previewDate = lock.withLock { () -> Date? in
             photos.append(captured)
             guard standsForShot, !sentPreview else { return nil }

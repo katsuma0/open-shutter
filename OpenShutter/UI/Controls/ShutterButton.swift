@@ -19,8 +19,12 @@ struct ShutterButton: View {
     var style: Style
     var isEnabled: Bool = true
     /// False while the camera would ignore a press, such as during a photo's exposure. A press then gets no scale,
-    /// haptic or action, so the shutter is never felt to fire without firing. The look stays: that state is brief.
+    /// haptic or action, so the shutter is never felt to fire without firing. The look stays for a momentary wait;
+    /// a longer one arrives as isHeld.
     var acceptsPress: Bool = true
+    /// The camera is busy with the photo before for a second or more. The shutter dims and VoiceOver reads it as
+    /// dimmed, and it comes back by itself.
+    var isHeld: Bool = false
     /// False while a press only brings the whole frame back from the focus magnifier. The model plays its own lighter
     /// tap for that, and a shutter click would be felt to fire without firing.
     var clicksOnPress: Bool = true
@@ -72,12 +76,13 @@ struct ShutterButton: View {
         .frame(width: Theme.shutterSize, height: Theme.shutterSize)
         .animation(Theme.spring, value: kind)
         .animation(Theme.spring, value: showsBulbGlyph)
-        .opacity(isEnabled || press != nil ? 1 : Theme.Dim.off)
+        .opacity(press != nil ? 1 : (!isEnabled ? Theme.Dim.off : (isHeld ? Theme.Dim.held : 1)))
         .animation(Theme.snappy, value: isEnabled)
+        .animation(Theme.snappy, value: isHeld)
         .contentShape(Circle())
         .gesture(pressGesture)
         // A press already under way keeps going, so a bulb exposure can always be released.
-        .disabled(!isEnabled && press == nil)
+        .disabled((!isEnabled || isHeld) && press == nil)
         .onChange(of: isTouching) { _, touching in
             guard !touching else { return }
             // A press the system cancels never reaches onEnded; look again once this gesture update is over.

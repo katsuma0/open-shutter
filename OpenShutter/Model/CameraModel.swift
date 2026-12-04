@@ -47,6 +47,15 @@ final class CameraModel {
     /// The camera can take another photo at once (CameraBackendDelegate). Read only while photos are still at the
     /// camera, the only time it can be busy with one.
     private(set) var photoOutputReady = true
+    /// The camera waits on a photo's capture or processing, which can take a second or more (flash, or the most
+    /// processing at 48 MP), and not just for a moment.
+    private(set) var photoOutputWaitsLong = false
+    /// A press would be dropped for a while because the camera is still busy with the photo before. The shutter dims
+    /// then, as Apple asks, so the press isn't lost without a sign. The bracket's and the intervalometer's stop and
+    /// the magnifier's press still accept one, so they stay lit.
+    var shutterWaitsForCamera: Bool {
+        photosInFlight > 0 && photoOutputWaitsLong && !shutterAcceptsPress
+    }
     /// A focus or white balance bracket is running: one capture made of several photos, stopped with the shutter.
     private(set) var bracketInProgress = false
     /// A stopped bracket is still finishing the photo it was taking, so the shutter has nothing left to do.
@@ -66,6 +75,8 @@ final class CameraModel {
     private(set) var recordingDuration: TimeInterval = 0
     private(set) var lastCapture: CaptureResult?
     private(set) var recentCaptures: [CaptureResult] = []
+    /// Each entry of recentCaptures' place in captureOrder, kept in step with it.
+    @ObservationIgnored private var recentCaptureOrders: [Int] = []
     private(set) var toast: Toast?
 
     private(set) var aeLocked = false {
@@ -2383,15 +2394,21 @@ final class CameraModel {
             newest.id = preview.id
             results[results.count - 1] = newest
         }
+        let entryOrder: Int
         if let order {
-            show(newest, order: order)
+            entryOrder = order
         } else {
             captureOrder &+= 1
-            show(newest, order: captureOrder)
+            entryOrder = captureOrder
         }
-        recentCaptures.insert(contentsOf: results.reversed(), at: 0)
+        show(newest, order: entryOrder)
+        // A photo saved after a newer video or stack goes below it, as it does on the thumbnail.
+        let index = recentCaptureOrders.firstIndex { $0 < entryOrder } ?? recentCaptureOrders.count
+        recentCaptures.insert(contentsOf: results.reversed(), at: index)
+        recentCaptureOrders.insert(contentsOf: Array(repeating: entryOrder, count: results.count), at: index)
         if recentCaptures.count > 40 {
             recentCaptures.removeLast(recentCaptures.count - 40)
+            recentCaptureOrders.removeLast(recentCaptureOrders.count - 40)
         }
         // Every capture passes here, so the gallery's list misses none: photos, RAW pairs, bracket frames, stacks
         // (also one that finished after a return from the background), videos and intervalometer shots.
@@ -4020,8 +4037,9 @@ extension CameraModel: CameraBackendDelegate {
         }
     }
 
-    func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool) {
+    func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool, waitsLong: Bool) {
         if photoOutputReady != isReady { photoOutputReady = isReady }
+        if photoOutputWaitsLong != waitsLong { photoOutputWaitsLong = waitsLong }
     }
 
     func cameraBackend(_ backend: CameraBackend, didUpdateRecordingDuration duration: TimeInterval) {
@@ -4192,7 +4210,8 @@ private final class PhotoInProgress {
 }
 
 /// What in a photo request decides how the camera prepares for it (CameraBackend.preparePhotos). The rest, such as
-/// the aspect ratio the app crops to or the compression quality, needs nothing set up ahead.
+/// the compression quality, needs nothing set up ahead. The aspect ratio counts only through depth, which the camera
+/// adds at 4:3 alone.
 private struct PhotoPreparation: Equatable {
     var processedFormat: ProcessedFormat
     var rawFormat: RawFormat
@@ -4212,7 +4231,8 @@ private struct PhotoPreparation: Equatable {
         processing = request.processing
         flash = request.flash
         livePhoto = request.livePhoto
-        depth = request.depth
+        // As PhotoCaptureCoordinator.makeSettings has it: depth comes with 4:3 photos only.
+        depth = request.depth && request.aspect.matches(.fourThree)
         constantColor = request.constantColor
         contentAwareCorrection = request.contentAwareCorrection
         bracket = request.bracket

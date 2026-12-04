@@ -93,7 +93,9 @@ protocol CameraBackendDelegate: AnyObject {
     func cameraBackendWillCapture(_ backend: CameraBackend)
     /// Whether the camera can take another photo at once. While it can't, a photo asked for still gets taken, but
     /// only once the camera has captured or processed the ones before it, which can be a second or more later.
-    func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool)
+    /// waitsLong: it waits on a photo's capture or processing, which Apple asks to show on the shutter; a momentary
+    /// wait isn't.
+    func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool, waitsLong: Bool)
     func cameraBackend(_ backend: CameraBackend, didUpdateRecordingDuration duration: TimeInterval)
     func cameraBackend(_ backend: CameraBackend, didReceiveControl change: CameraControlChange)
     /// The Camera Control overlay is taking the screen; hide busy UI while it shows.

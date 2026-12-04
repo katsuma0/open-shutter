@@ -160,6 +160,8 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
     /// Set once in init.
     nonisolated(unsafe) private var appActiveObserver: NSObjectProtocol?
     nonisolated(unsafe) private var pressureObservation: NSKeyValueObservation?
+    /// The end of a zoom glide, which can land on 1x, the only zoom Bayer RAW is prepared at.
+    nonisolated(unsafe) private var rampObservation: NSKeyValueObservation?
     /// Some analysis option is on; otherwise only a stack needs frames from the video data output.
     nonisolated(unsafe) private var analysisWantsFrames = true
     nonisolated(unsafe) private var cameraControlState: CameraControlState?
@@ -1170,6 +1172,18 @@ extension CameraService {
             let level = device.systemPressureState.level
             self?.sessionQueue.async { self?.systemPressureChanged(level) }
         }
+        // A glide that ends on 1x brings Bayer RAW back, and nothing else prepares for it then. Apple has this
+        // property observed to learn when a ramp is over.
+        rampObservation?.invalidate()
+        rampObservation = device.observe(\.isRampingVideoZoom, options: [.new]) { [weak self] device, change in
+            guard change.newValue == false else { return }
+            let id = device.uniqueID
+            self?.sessionQueue.async {
+                guard let self, let active = self.activeCamera?.device, active.uniqueID == id,
+                      active.videoZoomFactor == 1 else { return }
+                self.preparePhotoOutput()
+            }
+        }
     }
 
     nonisolated private func sessionWasInterrupted(code: Int?) {
@@ -1515,8 +1529,9 @@ extension CameraService: AVCapturePhotoOutputReadinessCoordinatorDelegate {
         default:
             isReady = true
         }
+        let waitsLong = captureReadiness == .notReadyWaitingForCapture || captureReadiness == .notReadyWaitingForProcessing
         Self.onMain {
-            self.delegate?.cameraBackend(self, photoReadinessDidChange: isReady)
+            self.delegate?.cameraBackend(self, photoReadinessDidChange: isReady, waitsLong: waitsLong)
         }
     }
 }

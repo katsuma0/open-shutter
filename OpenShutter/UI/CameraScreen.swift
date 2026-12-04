@@ -1441,6 +1441,7 @@ private struct ShutterSlot: View {
             isEnabled: model.canCapture || activity.isBusy || model.intervalometer != nil,
             // A press the model would ignore gets no click, so the shutter is never felt to fire without firing.
             acceptsPress: model.shutterAcceptsPress,
+            isHeld: model.shutterWaitsForCamera,
             clicksOnPress: !model.isMagnified,
             isDimmed: model.dimmer.isDimmed,
             action: { pressShutter(model) },

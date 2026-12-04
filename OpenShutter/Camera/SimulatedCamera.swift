@@ -430,8 +430,9 @@ final class SimulatedCamera: CameraBackend {
         }
         drawing = false
         photosInFlight -= 1
-        if let first = photos.first, let thumbnail = first.thumbnail {
-            progress(.preview(PhotoPreview(image: thumbnail, summary: first.summary, date: job.date)))
+        // A bracket's thumbnail ends on its last frame, as on the real camera.
+        if let last = photos.last, let thumbnail = last.thumbnail {
+            progress(.preview(PhotoPreview(image: thumbnail, summary: last.summary, date: job.date)))
         }
         progress(.captured)
         // The Simulator can't write DNG, so a RAW request saves the rendering in its place, tagged like the real thing.
