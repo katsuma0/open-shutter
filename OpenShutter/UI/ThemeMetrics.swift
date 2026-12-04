@@ -138,18 +138,23 @@ extension View {
     }
 
     /// A tile's well: the fill, the accent's wash while `isActive`, and the rim Increase Contrast asks for. The wash
-    /// fades rather than coming and going, so a change animates and the tile keeps its identity.
+    /// fades rather than coming and going, so a change animates and the tile keeps its identity. A `dimmed` tile
+    /// can't act here: its well steps back to Theme.Dim.off, and what is drawn on it decides for itself whether to
+    /// follow, so a reason written on it stays readable.
     @MainActor
-    func tileSurface(isActive: Bool = false) -> some View {
+    func tileSurface(isActive: Bool = false, dimmed: Bool = false) -> some View {
         let shape = RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous)
+        let strength = dimmed ? Theme.Dim.off : 1
         return background {
             ZStack {
                 shape.fill(Theme.Tile.fill)
                 shape.fill(Theme.Tile.activeFill).opacity(isActive ? 1 : 0)
             }
+            .opacity(strength)
         }
         .overlay {
             shape.strokeBorder(Theme.Tile.edge(isActive: isActive), lineWidth: 1)
+                .opacity(strength)
         }
     }
 }

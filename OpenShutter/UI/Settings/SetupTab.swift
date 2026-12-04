@@ -25,7 +25,7 @@ private struct ButtonTiles: View {
     let model: CameraModel
 
     /// Which press raises which of iOS's two button events is for a phone to confirm. If a Camera Control click
-    /// turns out to follow Volume up, this sentence is the one to change.
+    /// turns out to follow Volume up, this line moves to that tile.
     static let cameraControlNote = "A Camera Control click does what Volume down does."
 
     var body: some View {
@@ -33,7 +33,7 @@ private struct ButtonTiles: View {
         let caps = model.capabilities
         let fresh = CameraSettings.default.controls
 
-        SettingsTileSection(.buttons, notes: [caps.supportsCameraControls ? Self.cameraControlNote : nil]) {
+        SettingsTileSection(.buttons) {
             // One system interaction carries the volume buttons and the Camera Control click, with one switch for
             // all of them, so a single switch here covers both. The tiles after it say what each press does.
             SettingsToggleTile(.hardwareButtons, "Use hardware buttons", model: model,
@@ -41,13 +41,15 @@ private struct ButtonTiles: View {
             SettingsChoiceTile(.volumeUp, "Volume up", options: HardwareButtonAction.allCases,
                                selection: controls.volumeUpAction, title: \.title,
                                tone: controls.volumeUpAction == fresh.volumeUpAction ? .plain : .set,
-                               isEnabled: controls.volumeShutter) { action in
+                               isEnabled: controls.volumeShutter, reason: "Buttons off") { action in
                 model.updateSettings { $0.controls.volumeUpAction = action }
             }
+            // On a phone with Camera Control, the line under the strip says its click does the same.
             SettingsChoiceTile(.volumeDown, "Volume down", options: HardwareButtonAction.allCases,
                                selection: controls.volumeDownAction, title: \.title,
                                tone: controls.volumeDownAction == fresh.volumeDownAction ? .plain : .set,
-                               isEnabled: controls.volumeShutter) { action in
+                               detail: caps.supportsCameraControls ? Self.cameraControlNote : nil,
+                               isEnabled: controls.volumeShutter, reason: "Buttons off") { action in
                 model.updateSettings { $0.controls.volumeDownAction = action }
             }
             // An iPhone without Camera Control has nothing to set here. The saved list stays for one that has it.
@@ -77,11 +79,11 @@ private struct HapticTiles: View {
                 setHaptics(picked)
             }
             SettingsToggleTile(.selectionTicks, "Selection ticks", model: model, setting: \.controls.dialTicks,
-                               isEnabled: controls.haptics)
+                               isEnabled: controls.haptics, reason: "Haptics off")
             SettingsChoiceTile(.zoomTicks, "Zoom ticks", options: ZoomTickStyle.allCases,
                                selection: controls.zoomTicks, title: \.title,
                                tone: controls.zoomTicks == CameraSettings.default.controls.zoomTicks ? .plain : .set,
-                               isEnabled: controls.haptics) { style in
+                               isEnabled: controls.haptics, reason: "Haptics off") { style in
                 model.updateSettings { $0.controls.zoomTicks = style }
             }
         }
@@ -139,18 +141,17 @@ private struct AccessibilityTiles: View {
     var body: some View {
         let systemReducesMotion = AppearanceStore.shared.systemReducesMotion
 
-        SettingsTileSection(.accessibility, notes: [
-            "Speak status reads out the countdown and long shots.",
-            // The in-app switch adds nothing while iOS already keeps the camera still.
-            systemReducesMotion ? "Reduce Motion is already on in iOS." : nil,
-        ]) {
+        SettingsTileSection(.accessibility) {
             SettingsToggleTile(.largerText, "Larger camera text", model: model,
                                setting: \.accessibility.largerLabels)
             SettingsToggleTile(.solidButtons, "Solid buttons", model: model, setting: \.accessibility.solidControls,
                                hint: "Puts a dark backing behind the camera's buttons.")
-            SettingsToggleTile(.reduceMotion, "Reduce motion", model: model, setting: \.accessibility.reduceMotion)
+            // The in-app switch adds nothing while iOS already keeps the camera still.
+            SettingsToggleTile(.reduceMotion, "Reduce motion", model: model, setting: \.accessibility.reduceMotion,
+                               isEnabled: !systemReducesMotion, reason: "On in iOS")
             SettingsToggleTile(.leftHanded, "Left-handed", model: model, setting: \.accessibility.leftHanded)
-            SettingsToggleTile(.speakStatus, "Speak status", model: model, setting: \.accessibility.speakStatus)
+            SettingsToggleTile(.speakStatus, "Speak status", model: model, setting: \.accessibility.speakStatus,
+                               hint: "Reads out the countdown and long shots.")
         }
     }
 }
@@ -158,18 +159,19 @@ private struct AccessibilityTiles: View {
 // MARK: - Preserve settings
 
 /// What the camera keeps from last time when Open Shutter starts, as in iOS's Camera settings. Each one off starts
-/// its part where a fresh install does.
+/// its part where a fresh install does, which its hint names. The names say Keep, so On reads as keeping, not as a
+/// state of the camera.
 private struct PreserveTiles: View {
     let model: CameraModel
 
     var body: some View {
-        SettingsTileSection(.preserve, notes: ["Off opens in Photo at 1\u{00D7} with exposure at 0."]) {
-            SettingsToggleTile(.keepMode, "Camera mode", model: model, setting: \.startup.keepMode,
-                               spoken: "Preserve camera mode")
-            SettingsToggleTile(.keepLens, "Lens and zoom", model: model, setting: \.startup.keepLensAndZoom,
-                               spoken: "Preserve lens and zoom")
-            SettingsToggleTile(.keepExposure, "Exposure", model: model, setting: \.startup.keepBrightness,
-                               spoken: "Preserve exposure")
+        SettingsTileSection(.preserve) {
+            SettingsToggleTile(.keepMode, "Keep mode", model: model, setting: \.startup.keepMode,
+                               spoken: "Keep camera mode", hint: "Off opens in Photo.")
+            SettingsToggleTile(.keepLens, "Keep lens and zoom", model: model, setting: \.startup.keepLensAndZoom,
+                               hint: "Off opens at 1\u{00D7}.")
+            SettingsToggleTile(.keepExposure, "Keep exposure", model: model, setting: \.startup.keepBrightness,
+                               hint: "Off opens with exposure at 0.")
         }
     }
 }

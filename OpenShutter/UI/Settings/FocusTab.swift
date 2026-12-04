@@ -21,35 +21,28 @@ private struct AutofocusTiles: View {
         let focus = model.settings.focusOptions
         let caps = model.capabilities
 
-        SettingsTileSection(.autofocus, notes: Self.notes(caps: caps)) {
+        SettingsTileSection(.autofocus) {
             SettingsChoiceTile(.focusRange, "Focus range", options: FocusRange.allCases, selection: focus.range,
                                title: \.title, tone: focus.range == FocusRange.none ? .plain : .set,
-                               isEnabled: caps.focusRangeRestrictionSupported) { range in
+                               isEnabled: caps.focusRangeRestrictionSupported,
+                               reason: TileReason.notOnCamera) { range in
                 model.updateSettings { $0.focusOptions.range = range }
             }
             SettingsToggleTile(.smoothFocus, "Smooth autofocus", model: model, setting: \.focusOptions.smooth,
-                               isEnabled: caps.smoothFocusSupported)
+                               isEnabled: caps.smoothFocusSupported, reason: TileReason.notOnCamera)
             SettingsChoiceTile(.faceFocus, "Face-driven focus", options: TriState.allCases, selection: focus.faceDriven,
                                title: \.title, tone: .of(focus.faceDriven),
-                               isEnabled: caps.faceDrivenAutoFocusSupported) { state in
+                               isEnabled: caps.faceDrivenAutoFocusSupported,
+                               reason: TileReason.notOnCamera) { state in
                 model.updateSettings { $0.focusOptions.faceDriven = state }
             }
             SettingsToggleTile(.tracking, "Subject tracking", model: model, setting: \.focusOptions.continuousTracking,
-                               isEnabled: caps.continuousAFTrackingSupported)
+                               isEnabled: caps.continuousAFTrackingSupported, reason: TileReason.fromIOS27)
         }
-    }
-
-    private static func notes(caps: CameraCapabilities) -> [String?] {
-        var unavailable = UnavailableFeatures()
-        unavailable.note("focus range", supported: caps.focusRangeRestrictionSupported)
-        unavailable.note("smooth autofocus", supported: caps.smoothFocusSupported)
-        unavailable.note("face-driven focus", supported: caps.faceDrivenAutoFocusSupported)
-        unavailable.noteFromIOS27("subject tracking", supported: caps.continuousAFTrackingSupported)
-        return [unavailable.text]
     }
 }
 
-/// The magnifier, and peaking with its color and level, which show only while peaking is on.
+/// The magnifier, and peaking with its color and level, which dim while peaking is off.
 private struct ManualFocusTiles: View {
     let model: CameraModel
 
@@ -58,48 +51,57 @@ private struct ManualFocusTiles: View {
         let display = model.settings.display
         let caps = model.capabilities
         let fresh = CameraSettings.default
+        let level = pickerSteps(Self.levels.map { $0.value }, current: display.peakingSensitivity,
+                                default: fresh.display.peakingSensitivity, range: 0...1)
+        let peaks = display.peaking != .off
 
-        SettingsTileSection(.manualFocus, notes: Self.notes(caps: caps, depth: model.settings.capture.depth)) {
+        SettingsTileSection(.manualFocus, notes: [Self.depthNote(caps: caps, depth: model.settings.capture.depth)]) {
             // It enlarges the frame while the lens is focused by hand, which some cameras can't do.
             SettingsChoiceTile(.magnifier, "Focus magnifier", options: FocusMagnifier.allCases, selection: magnifier,
                                title: \.title, tone: .of(magnifier, default: fresh.focusOptions.magnifier, off: .off),
-                               isEnabled: caps.supportsManualFocus) { power in
+                               detail: "Enlarges the frame while you focus by hand.",
+                               isEnabled: caps.supportsManualFocus, reason: TileReason.notOnCamera) { power in
                 model.updateSettings { $0.focusOptions.magnifier = power }
             }
             SettingsChoiceTile(.peaking, "Focus peaking", options: PeakingMode.allCases, selection: display.peaking,
                                title: \.title,
-                               tone: .of(display.peaking, default: fresh.display.peaking, off: .off)) { mode in
+                               tone: .of(display.peaking, default: fresh.display.peaking, off: .off),
+                               detail: "Outlines the edges in focus.") { mode in
                 model.updateSettings { $0.display.peaking = mode }
             }
-            if display.peaking != .off {
-                SettingsSwatchTile(.peakingColor, "Peaking color", options: PeakingColor.allCases,
-                                   selection: display.peakingColor, name: \.title,
-                                   color: { SettingsPeakingSwatch.paint($0) },
-                                   tone: display.peakingColor == fresh.display.peakingColor ? .plain : .set) { color in
-                    model.updateSettings { $0.display.peakingColor = color }
-                } swatch: { color, isOn in
-                    SettingsPeakingSwatch(color: SettingsPeakingSwatch.paint(color), isOn: isOn)
-                } extra: {
-                    EmptyView()
-                }
-                SettingsSliderTile(.peakingLevel, "Peaking level", value: display.peakingSensitivity, range: 0...1,
-                                   step: 0.05, standard: fresh.display.peakingSensitivity,
-                                   format: Formatting.percent) { level in
-                    model.updateSettings { $0.display.peakingSensitivity = level }
-                }
+            // Always in the grid, so turning peaking on lights them where they stand.
+            SettingsSwatchTile(.peakingColor, "Peaking color", options: PeakingColor.allCases,
+                               selection: display.peakingColor, name: \.title,
+                               color: { SettingsPeakingSwatch.paint($0) },
+                               tone: display.peakingColor == fresh.display.peakingColor ? .plain : .set,
+                               isEnabled: peaks, reason: "Peaking off") { color in
+                model.updateSettings { $0.display.peakingColor = color }
+            } swatch: { color, isOn in
+                SettingsPeakingSwatch(color: SettingsPeakingSwatch.paint(color), isOn: isOn)
+            } extra: {
+                EmptyView()
+            }
+            SettingsChoiceTile(.peakingLevel, "Peaking level", options: level.options,
+                               selection: level.selection, title: { Self.levelTitle($0) },
+                               tone: level.selection == fresh.display.peakingSensitivity ? .plain : .set,
+                               isEnabled: peaks, reason: "Peaking off") { picked in
+                model.updateSettings { $0.display.peakingSensitivity = picked }
             }
         }
     }
 
-    private static func notes(caps: CameraCapabilities, depth: Bool) -> [String?] {
-        var unavailable = UnavailableFeatures()
-        unavailable.note("focus magnifier", supported: caps.supportsManualFocus)
-        return [
-            "The magnifier enlarges the frame while you focus by hand. Peaking outlines the edges in focus.",
-            // Depth delivery rebuilds the capture pipeline at every zoom change, so the model doesn't offer it then.
-            depth && caps.depthSupported ? "The magnifier is off while Depth is on." : nil,
-            unavailable.text,
-        ]
+    /// The peaking levels by name. The overlay reads the level as a sensitivity, so High outlines the most edges.
+    private static let levels: [(value: Double, title: String)] = [(0.25, "Low"), (0.5, "Mid"), (0.75, "High")]
+
+    /// Low, Mid or High; a level the old slider saved between them reads as a percent.
+    private static func levelTitle(_ level: Double) -> String {
+        levels.first(where: { $0.value == level })?.title ?? Formatting.percent(level)
+    }
+
+    /// Depth delivery rebuilds the capture pipeline at every zoom change, so the model doesn't offer the magnifier
+    /// then.
+    private static func depthNote(caps: CameraCapabilities, depth: Bool) -> String? {
+        depth && caps.depthSupported ? "The magnifier is off while Depth is on." : nil
     }
 }
 

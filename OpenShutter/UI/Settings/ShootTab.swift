@@ -2,8 +2,8 @@ import SwiftUI
 import CameraCore
 
 /// SHOOT: what a shot is. The custom setups lead, then the photo itself (its shape, file, size and processing), what
-/// a shot captures, and what is written into it. A tile the current camera can't use stays, dimmed, and the note
-/// under its section says why.
+/// a shot captures, and what is written into it. A tile the current camera or format can't use stays where it is,
+/// dimmed, and says why in place of its value.
 struct ShootTab: View {
     let model: CameraModel
     let locationAccess: LocationPermissionWatcher?
@@ -29,9 +29,12 @@ private struct PhotoTiles: View {
         let photo = PhotoSupport(model.capabilities, isVideoMode: model.settings.mode == .video)
         let choice = PhotoFormatChoice(capture)
         let raw = capture.rawFormat
+        let shootsRAW = photo.bayerRAW || photo.proRAW
         // A stored Largest or 24 MP reads as the size it takes (shownAs), so neither has a choice of its own.
         let resolution = capture.resolution.shownAs
         let freshResolution = CameraSettings.default.capture.resolution.shownAs
+        let quality = pickerSteps(Self.qualitySteps, current: capture.quality, default: Self.standardQuality,
+                                  range: 0.5...1)
         let notes = Self.formatNotes(capture: capture, photo: photo, presets: model.lensPresets)
             + [Self.processingLimitNote(capture.processing, photo: photo)]
 
@@ -41,21 +44,20 @@ private struct PhotoTiles: View {
                                title: \.title, tone: choice == .heif ? .plain : .set) { picked in
                 model.setPhotoFormat(picked)
             }
-            // Only where it acts: High saves at its own quality, and PNG and TIFF lose nothing to compression. RAW
-            // only keeps it, because its night and long exposure photos save HEIF.
-            if choice.takesQualitySlider {
-                SettingsSliderTile(.quality, "Quality", value: capture.quality, range: 0.5...1, step: 0.05,
-                                   standard: CaptureOptions().quality, format: Formatting.percent) { quality in
-                    model.updateSettings { $0.capture.quality = quality }
-                }
+            // Always in the grid, so a pick of High or a lossless format dims it in place rather than moving every
+            // tile after it. RAW only keeps it, because its night and long exposure photos save HEIF.
+            SettingsChoiceTile(.quality, "Quality", options: quality.options, selection: quality.selection,
+                               title: Formatting.percent,
+                               tone: quality.selection == Self.standardQuality ? .plain : .set,
+                               isEnabled: choice.takesQualitySlider, reason: Self.qualityReason(choice)) { picked in
+                model.updateSettings { $0.capture.quality = picked }
             }
             // The line under the strip says what the chosen kind of RAW is. Usable while RAW is set, so it can still
             // be switched off on a camera without RAW.
             SettingsChoiceTile(.raw, "RAW", options: pickerOptions(Self.rawFormats(photo), current: raw),
                                selection: raw, title: \.title, tone: raw == RawFormat.none ? .off : .set,
-                               detail: raw.detail,
-                               isEnabled: photo.bayerRAW || photo.proRAW || raw != RawFormat.none,
-                               hint: photo.bayerRAW || photo.proRAW ? nil : "Not on this camera.") { picked in
+                               detail: raw.detail, isEnabled: shootsRAW || raw != RawFormat.none,
+                               reason: TileReason.notOnCamera) { picked in
                 model.setRawFormat(picked)
             }
             SettingsChoiceTile(.resolution, "Resolution", options: PhotoResolution.offered, selection: resolution,
@@ -70,6 +72,17 @@ private struct PhotoTiles: View {
                 model.updateSettings { $0.capture.processing = level }
             }
         }
+    }
+
+    /// 50 to 100% in fives, the step the Quality slider had, so a value it saved lands on one.
+    private static let qualitySteps = percentSteps(50, through: 100, by: 5)
+    /// A fresh install's quality, which reads plain.
+    private static let standardQuality = CaptureOptions().quality
+
+    /// Why Quality does nothing: High saves at its own quality, and PNG and TIFF lose nothing to compression.
+    private static func qualityReason(_ choice: PhotoFormatChoice) -> String? {
+        if choice.isHigh { return "Set by High" }
+        return choice.format.isLossless ? "Lossless" : nil
     }
 
     private static func rawFormats(_ photo: PhotoSupport) -> [RawFormat] {
@@ -92,7 +105,7 @@ private struct PhotoTiles: View {
         return "This camera goes up to \(photo.maxProcessing.title) processing."
     }
 
-    /// Only what a shot saves differently from what the tiles say, and why a tile is dimmed.
+    /// Only what a shot saves differently from what the tiles say. A dimmed tile says why on itself.
     private static func formatNotes(capture: CaptureOptions, photo: PhotoSupport, presets: [LensPreset]) -> [String?] {
         var notes: [String?] = [photo.heifNote(for: capture), photo.losslessNote(for: capture)]
         if capture.processedFormat == .none {
@@ -105,10 +118,6 @@ private struct PhotoTiles: View {
             notes.append("This camera has no \(shown.title), so photos are \(delivered.megapixelLabel).")
         }
         notes.append(stacksNote(capture: capture, photo: photo))
-        var unavailable = UnavailableFeatures()
-        unavailable.note("HEIF", supported: photo.heif)
-        unavailable.note("RAW", supported: photo.bayerRAW || photo.proRAW)
-        notes.append(unavailable.text)
         return notes
     }
 
@@ -140,19 +149,18 @@ private struct CaptureTiles: View {
         SettingsTileSection(.capture, notes: Self.featureNotes(capture: capture, photo: photo)) {
             SettingsToggleTile(.livePhoto, "Live Photo", model: model, setting: \.capture.livePhoto,
                                isEnabled: photo.livePhoto && capture.allowsLivePhoto,
-                               hint: photo.livePhoto ? photo.livePhotoNote(for: capture) : "Not on this camera.")
+                               reason: photo.livePhotoReason(for: capture))
             // ImageIO writes a depth map into HEIF and JPEG only, and the photo pipeline embeds none beside RAW.
             SettingsToggleTile(.depth, "Depth", model: model, setting: \.capture.depth,
                                isEnabled: photo.depth && !capture.processedFormat.isLossless && rawOff,
-                               hint: photo.depth ? nil : "Not on this camera.")
+                               reason: photo.depthReason(for: capture))
             SettingsToggleTile(.constantColor, "Constant color", model: model, setting: \.capture.constantColor,
-                               isEnabled: photo.constantColor, hint: photo.constantColor ? nil : "Not on this camera.")
+                               isEnabled: photo.constantColor, reason: TileReason.notOnCamera)
             SettingsToggleTile(.lensCorrection, "Lens correction", model: model, setting: \.capture.lensCorrection,
-                               isEnabled: photo.lensCorrection,
-                               hint: photo.lensCorrection ? nil : "Not on this camera.")
+                               isEnabled: photo.lensCorrection, reason: TileReason.notOnCamera)
             SettingsToggleTile(.mirrorFront, "Mirror front camera", model: model, setting: \.capture.mirrorFront)
             // The system refuses to mute the shutter where the law requires the sound, so the tile only shows where
-            // it works.
+            // it works, in every mode.
             if photo.silentShutter {
                 SettingsToggleTile(.silentShutter, "Silent shutter", model: model, setting: \.capture.silentShutter)
             }
@@ -162,18 +170,9 @@ private struct CaptureTiles: View {
         }
     }
 
+    /// Only why a setting that is on won't apply to a shot. A dimmed tile says why on itself.
     private static func featureNotes(capture: CaptureOptions, photo: PhotoSupport) -> [String?] {
         var notes: [String?] = []
-        // The tiles RAW, PNG and TIFF dim, named only where this camera has them.
-        let dimmed = [photo.livePhoto ? "Live Photo" : nil, photo.depth ? "Depth" : nil].compactMap { $0 }
-        if !dimmed.isEmpty {
-            let names = ListFormatter.localizedString(byJoining: dimmed)
-            if capture.rawFormat != RawFormat.none {
-                notes.append("\(names) \(dimmed.count > 1 ? "are" : "is") off while RAW is on.")
-            } else if capture.processedFormat.isLossless {
-                notes.append("\(names) \(dimmed.count > 1 ? "need" : "needs") HEIF or JPEG.")
-            }
-        }
         // Depth maps come at the sensor's own 4:3, and the photo pipeline embeds them only there.
         if capture.depth, photo.depth, capture.rawFormat == RawFormat.none, !capture.processedFormat.isLossless,
            !capture.aspect.matches(.fourThree) {
@@ -183,12 +182,6 @@ private struct CaptureTiles: View {
         if capture.constantColor, photo.constantColor {
             notes.append("Constant color needs the flash, auto white balance and RAW off.")
         }
-        var unavailable = UnavailableFeatures()
-        unavailable.note("Live Photo", supported: photo.livePhoto)
-        unavailable.note("depth", supported: photo.depth)
-        unavailable.note("constant color", supported: photo.constantColor)
-        unavailable.note("lens correction", supported: photo.lensCorrection)
-        notes.append(unavailable.text)
         return notes
     }
 }
@@ -278,7 +271,8 @@ private struct PhotoSupport {
     let depth: Bool
     let constantColor: Bool
     let lensCorrection: Bool
-    /// Stays false in VIDEO: the tile only shows where the system allows a silent shutter.
+    /// The tile only shows where the system allows a silent shutter. VIDEO keeps the photo side's answer
+    /// (CapabilitiesBuilder.keepingPhotoFeatures), so the tile stays there too.
     let silentShutter: Bool
     let maxProcessing: ProcessingLevel
     /// Sizes a photo can come out at, ascending. nil in VIDEO, where no size is reported.
@@ -286,7 +280,7 @@ private struct PhotoSupport {
 
     init(_ caps: CameraCapabilities, isVideoMode: Bool) {
         isReported = !isVideoMode
-        silentShutter = !isVideoMode && caps.shutterSoundSuppressionSupported
+        silentShutter = caps.shutterSoundSuppressionSupported
         if isVideoMode {
             heif = true
             bayerRAW = true
@@ -373,13 +367,21 @@ extension PhotoSupport {
         return notes
     }
 
-    /// Why the Live Photo switch is dimmed; nil on a camera without Live Photo and while it can be used.
-    func livePhotoNote(for capture: CaptureOptions) -> String? {
-        guard livePhoto else { return nil }
-        if capture.rawFormat != .none {
-            return "Live Photo is off while RAW is on."
-        }
-        // PNG and TIFF are made from the camera's photo after the shot, so no movie goes with them.
-        return capture.processedFormat.isLossless ? "Live Photo needs HEIF or JPEG." : nil
+    /// Why the Live Photo switch is dimmed: the camera first, since no format brings it back; nil while it can be
+    /// used.
+    func livePhotoReason(for capture: CaptureOptions) -> String? {
+        livePhoto ? Self.fileReason(capture) : TileReason.notOnCamera
+    }
+
+    /// Why the Depth switch is dimmed, in the same order as Live Photo's; nil while it can be used.
+    func depthReason(for capture: CaptureOptions) -> String? {
+        depth ? Self.fileReason(capture) : TileReason.notOnCamera
+    }
+
+    /// A RAW shot takes neither a Live Photo's movie nor a depth map, and PNG and TIFF are made from the camera's
+    /// photo after the shot, so neither goes with them.
+    private static func fileReason(_ capture: CaptureOptions) -> String? {
+        if capture.rawFormat != .none { return "Off with RAW" }
+        return capture.processedFormat.isLossless ? "Needs HEIF or JPEG" : nil
     }
 }

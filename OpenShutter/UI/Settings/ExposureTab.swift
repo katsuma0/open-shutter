@@ -39,7 +39,7 @@ private struct AutoExposureTiles: View {
         let speeds = Self.speedOptions(current: exposure.apertureRateLimit)
         let speedRatios = Self.speedChoices(speeds)
 
-        SettingsTileSection(.autoExposure, notes: Self.notes(caps: caps)) {
+        SettingsTileSection(.autoExposure) {
             SettingsChoiceTile(.slowestShutter, "Slowest auto shutter", options: limits,
                                selection: exposure.aeMaxShutter, title: { Self.limitTitle($0) },
                                tone: exposure.aeMaxShutter == nil ? .auto : .set) { limit in
@@ -48,20 +48,23 @@ private struct AutoExposureTiles: View {
             SettingsChoiceTile(.metering, "Metering area", options: MeteringArea.allCases,
                                selection: exposure.meteringArea, title: \.title,
                                tone: exposure.meteringArea == .automatic ? .auto : .set,
-                               isEnabled: caps.supportsMeteringArea) { area in
+                               isEnabled: caps.supportsMeteringArea, reason: TileReason.fromIOS26) { area in
                 model.updateSettings { $0.exposure.meteringArea = area }
             }
             SettingsChoiceTile(.faceExposure, "Face-driven exposure", options: TriState.allCases,
                                selection: exposure.faceDriven, title: \.title, tone: .of(exposure.faceDriven),
-                               isEnabled: caps.faceDrivenAutoExposureSupported) { state in
+                               isEnabled: caps.faceDrivenAutoExposureSupported,
+                               reason: TileReason.notOnCamera) { state in
                 model.updateSettings { $0.exposure.faceDriven = state }
             }
-            SettingsChoiceTile(.apertureSpeed, "Aperture speed", options: speedRatios,
-                               selection: exposure.apertureRateLimit,
-                               title: { ratio in Self.speedTitle(ratio, among: speeds) },
-                               tone: exposure.apertureRateLimit == nil ? .auto : .set,
-                               isEnabled: caps.supportsVariableAperture) { ratio in
-                model.updateSettings { $0.exposure.apertureRateLimit = ratio }
+            if model.showsApertureSpeed {
+                SettingsChoiceTile(.apertureSpeed, "Aperture speed", options: speedRatios,
+                                   selection: exposure.apertureRateLimit,
+                                   title: { ratio in Self.speedTitle(ratio, among: speeds) },
+                                   tone: exposure.apertureRateLimit == nil ? .auto : .set,
+                                   isEnabled: caps.supportsVariableAperture, reason: TileReason.fromIOS27) { ratio in
+                    model.updateSettings { $0.exposure.apertureRateLimit = ratio }
+                }
             }
         }
     }
@@ -98,24 +101,14 @@ private struct AutoExposureTiles: View {
         let custom = (ratio: current, title: String(format: "%.2f\u{00D7} per frame", current))
         return (apertureSpeeds + [custom]).sorted { $0.ratio > $1.ratio }
     }
+}
 
-    private static func notes(caps: CameraCapabilities) -> [String?] {
-        var notes: [String?] = []
-        if !caps.supportsVariableAperture {
-            if !UnavailableFeatures.runsIOS27 {
-                notes.append("Aperture speed needs iOS 27 and a lens with a variable aperture.")
-            } else if !UnavailableFeatures.hasIOS27Code {
-                notes.append(
-                    "Aperture speed needs a newer version of Open Shutter and a lens with a variable aperture.")
-            } else {
-                notes.append("Aperture speed needs a lens with a variable aperture.")
-            }
-        }
-        var unavailable = UnavailableFeatures()
-        unavailable.noteFromIOS26("metering area", supported: caps.supportsMeteringArea)
-        unavailable.note("face-driven exposure", supported: caps.faceDrivenAutoExposureSupported)
-        notes.append(unavailable.text)
-        return notes
+extension CameraModel {
+    /// Aperture speed belongs to an iPhone whose lenses can have an iris: it shows there, dimmed on a lens without
+    /// one or a system that can't set it, and nowhere else. The Exposure tab and the search both ask here, so a
+    /// search never leads to a tab without the tile.
+    var showsApertureSpeed: Bool {
+        capabilities.supportsVariableAperture || allowsManualShutter
     }
 }
 
@@ -128,24 +121,16 @@ private struct ToneTiles: View {
         let exposure = model.settings.exposure
         let caps = model.capabilities
 
-        SettingsTileSection(.tone, notes: Self.notes(caps: caps, toneMapping: exposure.globalToneMapping)) {
+        SettingsTileSection(.tone, notes: [Self.note(caps: caps, toneMapping: exposure.globalToneMapping)]) {
             SettingsToggleTile(.lowLightBoost, "Low light boost", model: model, setting: \.exposure.lowLightBoost,
-                               isEnabled: caps.lowLightBoostSupported)
+                               isEnabled: caps.lowLightBoostSupported, reason: TileReason.notOnCamera)
             SettingsToggleTile(.toneMapping, "Global tone mapping", model: model, setting: \.exposure.globalToneMapping,
-                               isEnabled: caps.globalToneMappingSupported)
+                               isEnabled: caps.globalToneMappingSupported, reason: TileReason.notOnCamera)
         }
     }
 
-    private static func notes(caps: CameraCapabilities, toneMapping: Bool) -> [String?] {
-        var notes: [String?] = []
-        if toneMapping, caps.globalToneMappingSupported {
-            notes.append("Global tone mapping turns off multi-frame fusion.")
-        }
-        var unavailable = UnavailableFeatures()
-        unavailable.note("low light boost", supported: caps.lowLightBoostSupported)
-        unavailable.note("global tone mapping", supported: caps.globalToneMappingSupported)
-        notes.append(unavailable.text)
-        return notes
+    private static func note(caps: CameraCapabilities, toneMapping: Bool) -> String? {
+        toneMapping && caps.globalToneMappingSupported ? "Global tone mapping turns off multi-frame fusion." : nil
     }
 }
 
@@ -161,17 +146,18 @@ private struct NightShotTiles: View {
         let fresh = CameraSettings.default.night
         let caps = model.capabilities
 
-        SettingsTileSection(.nightShot, notes: Self.notes(night: night, caps: caps)) {
-            // Chosen only here. The top bar's button in NIGHT shows or hides the steady sign instead.
+        SettingsTileSection(.nightShot, notes: [Self.isoNote(night: night, caps: caps)]) {
+            // Chosen here and in the quick settings, with the same line under the strip. The top bar's button in
+            // NIGHT shows or hides the steady sign instead.
             SettingsChoiceTile(.nightStability, "Tripod or handheld", options: NightStabilityChoice.allCases,
                                selection: night.stability, title: \.title,
-                               tone: .of(night.stability, default: fresh.stability, auto: .automatic)) { stability in
+                               tone: .of(night.stability, default: fresh.stability, auto: .automatic),
+                               detail: NightText.stabilityNote(night.stability)) { stability in
                 model.updateSettings { $0.night.stability = stability }
             }
-            // A tripod plan never lines frames up, so the switch only shows where it acts.
-            if night.stability != .tripod {
-                SettingsToggleTile(.nightAlign, "Align frames", model: model, setting: \.night.alignFrames)
-            }
+            // A tripod plan never lines frames up, so the switch dims there, in its place.
+            SettingsToggleTile(.nightAlign, "Align frames", model: model, setting: \.night.alignFrames,
+                               isEnabled: night.stability != .tripod, reason: "Not on tripod")
             SettingsChoiceTile(.nightMaxISO, "Maximum ISO",
                                options: pickerNumbers(Self.maxISOChoices, current: night.maxISO),
                                selection: night.maxISO, title: ISOScale.compactLabel,
@@ -183,14 +169,10 @@ private struct NightShotTiles: View {
         }
     }
 
-    private static func notes(night: NightSettings, caps: CameraCapabilities) -> [String?] {
+    /// A limit past what the camera reaches won't apply, so the note says where the camera stops.
+    private static func isoNote(night: NightSettings, caps: CameraCapabilities) -> String? {
         let deviceMax = caps.exposure.iso.upperBound
-        return [
-            // Tripod is where a night shot starts, and its long frames blur in a hand.
-            night.stability == .tripod ? "Choose Handheld or Auto when you hold the phone." : nil,
-            night.maxISO > deviceMax ? "This camera goes up to \(ISOScale.label(deviceMax))." : nil,
-            "Battery saver dims the screen during shots of 10 seconds or more.",
-        ]
+        return night.maxISO > deviceMax ? "This camera goes up to \(ISOScale.label(deviceMax))." : nil
     }
 }
 
@@ -205,13 +187,17 @@ private struct LongExposureTiles: View {
         let long = model.settings.longExposure
         let fresh = CameraSettings.default.longExposure
 
-        SettingsTileSection(.longExposure, notes: [Self.sceneNote(long)]) {
-            // The line under the strip says what each way of combining frames does.
+        SettingsTileSection(.longExposure) {
+            // The line under the strip says what each way of combining frames does, or, while a scene sets it,
+            // that a change leaves the scene, as the quick settings say.
             SettingsChoiceTile(.blend, "Blend", options: StackBlend.allCases, selection: long.blend, title: \.title,
-                               tone: long.blend == fresh.blend ? .plain : .set, detail: long.blend.detail) { blend in
+                               tone: long.blend == fresh.blend ? .plain : .set,
+                               detail: long.scene == .custom
+                                   ? long.blend.detail : NightText.blendLeavesScene(long.scene)) { blend in
                 model.setLongExposureBlend(blend)
             }
-            SettingsToggleTile(.longAlign, "Align frames", model: model, setting: \.longExposure.align)
+            SettingsToggleTile(.longAlign, "Align frames", model: model, setting: \.longExposure.align,
+                               hint: Self.alignHint(long.scene))
             SettingsChoiceTile(.bulbLimit, "Bulb limit",
                                options: pickerNumbers(Self.bulbLimits, current: long.maxBulbSeconds),
                                selection: long.maxBulbSeconds, title: { Self.durationLabel($0) },
@@ -221,11 +207,11 @@ private struct LongExposureTiles: View {
         }
     }
 
-    /// A blend or alignment that isn't the scene's own makes the scene Custom (CameraModel.commit), from here as
-    /// from the camera, and the scene menu names Custom Manual night.
-    private static func sceneNote(_ long: LongExposureSettings) -> String? {
-        guard long.scene != .custom else { return nil }
-        return "Changing Blend or Align frames turns \(NightText.title(long.scene)) into \(NightText.manualNightTitle)."
+    /// An alignment that isn't the scene's own makes the scene Custom (CameraModel.commit), from here as from the
+    /// camera, and the scene menu names Custom Manual night. nil while it already is.
+    private static func alignHint(_ scene: LongExposureScene) -> String? {
+        guard scene != .custom else { return nil }
+        return "Changing it turns \(NightText.title(scene)) into \(NightText.manualNightTitle)."
     }
 
     private static func durationLabel(_ seconds: Double) -> String {

@@ -283,7 +283,8 @@ struct SettingsTabBar: View {
 // MARK: - Tile faces
 
 /// What every tile shows: its label over its value, on the tile's well. A tile that leads to a page has a chevron;
-/// a swatch tile shows its color beside the value.
+/// a swatch tile shows its color beside the value. A tile that can't act here stays where it is, dimmed, with the
+/// reason in place of its value, as the Q menu writes it.
 struct SettingsTileFace: View {
     let item: SettingsItem?
     let label: String
@@ -295,8 +296,13 @@ struct SettingsTileFace: View {
     var valueColor: Color? = nil
     /// Off for a switch, whose On and Off change crisply rather than roll.
     var rolls = true
+    /// Two or three words in place of the value: why a dimmed tile does nothing here.
+    var note: String? = nil
+    /// The label, the well and a value without a note step back to Theme.Dim.off.
+    var isDimmed = false
 
     var body: some View {
+        let strength = isDimmed ? Theme.Dim.off : 1
         VStack(alignment: .leading, spacing: 0) {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Text(label)
@@ -308,30 +314,42 @@ struct SettingsTileFace: View {
                         .foregroundStyle(Theme.tertiaryText)
                 }
             }
+            .opacity(strength)
             Spacer(minLength: 6)
-            HStack(alignment: .center, spacing: 8) {
-                if let swatch {
-                    Circle()
-                        .fill(swatch)
-                        .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5))
-                        .frame(width: 14, height: 14)
+            if let note {
+                // At full strength: the reason is what a dimmed tile has left to say, so it stays readable.
+                Text(note)
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .lineLimit(2)
+                    .transition(.opacity)
+            } else {
+                HStack(alignment: .center, spacing: 8) {
+                    if let swatch {
+                        Circle()
+                            .fill(swatch)
+                            .overlay(Circle().strokeBorder(Color.white.opacity(0.3), lineWidth: 0.5))
+                            .frame(width: 14, height: 14)
+                    }
+                    if let valueColor {
+                        Text(value)
+                            .font(Theme.Tile.valueFont)
+                            .foregroundStyle(valueColor)
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.7)
+                            .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
+                            .animation(AppearanceStore.shared.reduceMotion ? nil : Theme.Motion.roll, value: value)
+                    } else {
+                        TileValue(value, tone: tone, rolls: rolls)
+                    }
                 }
-                if let valueColor {
-                    Text(value)
-                        .font(Theme.Tile.valueFont)
-                        .foregroundStyle(valueColor)
-                        .lineLimit(2)
-                        .minimumScaleFactor(0.7)
-                        .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
-                        .animation(AppearanceStore.shared.reduceMotion ? nil : Theme.Motion.roll, value: value)
-                } else {
-                    TileValue(value, tone: tone, rolls: rolls)
-                }
+                .opacity(strength)
+                .transition(.opacity)
             }
         }
         .padding(Theme.Tile.padding)
         .frame(maxWidth: .infinity, minHeight: Theme.Tile.minHeight, maxHeight: .infinity, alignment: .topLeading)
-        .tileSurface(isActive: isActive)
+        .tileSurface(isActive: isActive, dimmed: isDimmed)
         .animation(Theme.Motion.grow, value: isActive)
         .modifier(SettingsTilePulse(item: item))
         .contentShape(RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
@@ -412,44 +430,49 @@ struct SettingsToggleTile: View {
     let isOn: Bool
     var spoken: String? = nil
     var isEnabled = true
-    /// Why it is dimmed, or what it does where the name says too little; VoiceOver's hint.
+    /// What the tile shows in place of its value while it is dimmed, in two or three words.
+    var reason: String? = nil
+    /// What it does where the name says too little; VoiceOver's hint.
     var hint: String? = nil
     let action: () -> Void
 
     init(_ item: SettingsItem, _ label: String, isOn: Bool, spoken: String? = nil, isEnabled: Bool = true,
-         hint: String? = nil, action: @escaping () -> Void) {
+         reason: String? = nil, hint: String? = nil, action: @escaping () -> Void) {
         self.item = item
         self.label = label
         self.isOn = isOn
         self.spoken = spoken
         self.isEnabled = isEnabled
+        self.reason = reason
         self.hint = hint
         self.action = action
     }
 
     /// A switch of the settings, written through the model, so it is saved and applied like every other.
     init(_ item: SettingsItem, _ label: String, model: CameraModel, setting: WritableKeyPath<CameraSettings, Bool>,
-         spoken: String? = nil, isEnabled: Bool = true, hint: String? = nil) {
+         spoken: String? = nil, isEnabled: Bool = true, reason: String? = nil, hint: String? = nil) {
         self.init(item, label, isOn: model.settings[keyPath: setting], spoken: spoken, isEnabled: isEnabled,
-                  hint: hint) {
+                  reason: reason, hint: hint) {
             model.flipSetting(setting)
         }
     }
 
     var body: some View {
+        let value = isOn ? "On" : "Off"
+        let note = isEnabled ? nil : reason
         Button {
             Haptics.tap()
-            // Tiles that come and go with the switch slide in and out with it.
+            // Tiles that depend on the switch dim and light with it.
             withAnimation(Theme.Motion.rows) { action() }
         } label: {
-            SettingsTileFace(item: item, label: label, value: isOn ? "On" : "Off", tone: .of(isOn), rolls: false)
+            SettingsTileFace(item: item, label: label, value: value, tone: .of(isOn), rolls: false, note: note,
+                             isDimmed: !isEnabled)
         }
         .buttonStyle(TilePressStyle())
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : Theme.Dim.off)
         .id(item)
         .accessibilityLabel(spoken ?? label)
-        .accessibilityValue(isOn ? "On" : "Off")
+        .accessibilityValue(note.map { "\(value), \($0)" } ?? value)
         .accessibilityAddTraits(.isToggle)
         .accessibilityHint(hint ?? "")
         .settingsRevealFocus(item)
@@ -471,6 +494,8 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
     /// A line under the strip saying what the chosen value does, for a name that says too little.
     var detail: String?
     var isEnabled: Bool
+    /// What the tile shows in place of its value while it is dimmed, in two or three words.
+    var reason: String?
     var hint: String?
     /// A selection tick on each pick. Off for a choice that plays its own feedback, such as the haptics strength.
     var ticks: Bool
@@ -481,8 +506,8 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
 
     init(_ item: SettingsItem, _ label: String, options: [Value], selection: Value,
          title: @escaping (Value) -> String, tone: TileTone, spoken: String? = nil,
-         detail: String? = nil, isEnabled: Bool = true, hint: String? = nil, ticks: Bool = true,
-         onSelect: @escaping (Value) -> Void, @ViewBuilder extra: () -> Extra) {
+         detail: String? = nil, isEnabled: Bool = true, reason: String? = nil, hint: String? = nil,
+         ticks: Bool = true, onSelect: @escaping (Value) -> Void, @ViewBuilder extra: () -> Extra) {
         self.item = item
         self.label = label
         self.options = options
@@ -492,6 +517,7 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
         self.spoken = spoken
         self.detail = detail
         self.isEnabled = isEnabled
+        self.reason = reason
         self.hint = hint
         self.ticks = ticks
         self.onSelect = onSelect
@@ -500,22 +526,24 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
 
     var body: some View {
         let isOpen = menu.isOpen(item) && isEnabled
+        let value = title(selection)
+        let note = isEnabled ? nil : reason
         Button {
             menu.toggle(item)
         } label: {
-            SettingsTileFace(item: item, label: label, value: title(selection), tone: tone, isActive: isOpen)
+            SettingsTileFace(item: item, label: label, value: value, tone: tone, isActive: isOpen, note: note,
+                             isDimmed: !isEnabled)
         }
         .buttonStyle(TilePressStyle())
         .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : Theme.Dim.off)
         .id(item)
         .accessibilityLabel(spoken ?? label)
-        .accessibilityValue(title(selection))
+        .accessibilityValue(note.map { "\(value), \($0)" } ?? value)
         .accessibilityHint(hint ?? (isOpen ? "Hides the choices." : "Shows the choices."))
         .settingsRevealFocus(item)
-        // Swipe up or down steps through the choices without opening the picker.
+        // Swipe up or down steps through the choices without opening the picker, while the tile can act.
         .accessibilityAdjustableAction { direction in
-            guard let index = options.firstIndex(of: selection) else { return }
+            guard isEnabled, let index = options.firstIndex(of: selection) else { return }
             switch direction {
             case .increment:
                 if index + 1 < options.count { pick(options[index + 1]) }
@@ -551,10 +579,11 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
 extension SettingsChoiceTile where Extra == EmptyView {
     init(_ item: SettingsItem, _ label: String, options: [Value], selection: Value,
          title: @escaping (Value) -> String, tone: TileTone, spoken: String? = nil,
-         detail: String? = nil, isEnabled: Bool = true, hint: String? = nil, ticks: Bool = true,
-         onSelect: @escaping (Value) -> Void) {
+         detail: String? = nil, isEnabled: Bool = true, reason: String? = nil, hint: String? = nil,
+         ticks: Bool = true, onSelect: @escaping (Value) -> Void) {
         self.init(item, label, options: options, selection: selection, title: title, tone: tone, spoken: spoken,
-                  detail: detail, isEnabled: isEnabled, hint: hint, ticks: ticks, onSelect: onSelect) {
+                  detail: detail, isEnabled: isEnabled, reason: reason, hint: hint, ticks: ticks,
+                  onSelect: onSelect) {
             EmptyView()
         }
     }
@@ -710,113 +739,6 @@ private struct SettingsValueStrip<Value: Hashable>: View {
     }
 }
 
-// MARK: - Values set by dragging
-
-/// A value on a continuous scale: the tile shows it, and its picker is a slider. The value is kept while the
-/// finger is down and saved on release, so a drag doesn't save and re-apply the settings on every frame; the tile
-/// follows the drag. VoiceOver adjusts without a drag, so those steps save at once.
-struct SettingsSliderTile: View {
-    let item: SettingsItem
-    let label: String
-    let value: Double
-    let range: ClosedRange<Double>
-    let step: Double
-    /// The value a fresh install has, which reads plain; any other reads set.
-    let standard: Double
-    let format: (Double) -> String
-    var spoken: String? = nil
-    let onCommit: (Double) -> Void
-
-    @Environment(SettingsMenuState.self) private var menu
-    @State private var draft: Double? = nil
-    @State private var isDragging = false
-
-    init(_ item: SettingsItem, _ label: String, value: Double, range: ClosedRange<Double>, step: Double,
-         standard: Double, format: @escaping (Double) -> String, spoken: String? = nil,
-         onCommit: @escaping (Double) -> Void) {
-        self.item = item
-        self.label = label
-        self.value = value
-        self.range = range
-        self.step = step
-        self.standard = standard
-        self.format = format
-        self.spoken = spoken
-        self.onCommit = onCommit
-    }
-
-    var body: some View {
-        let shown = Self.clamped(draft ?? value, to: range)
-        let isOpen = menu.isOpen(item)
-        let tone: TileTone = abs(shown - standard) < step / 2 ? .plain : .set
-        Button {
-            menu.toggle(item)
-        } label: {
-            SettingsTileFace(item: item, label: label, value: format(shown), tone: tone, isActive: isOpen)
-        }
-        .buttonStyle(TilePressStyle())
-        .id(item)
-        .accessibilityLabel(spoken ?? label)
-        .accessibilityValue(format(shown))
-        .accessibilityHint(isOpen ? "Hides the slider." : "Shows a slider.")
-        .settingsRevealFocus(item)
-        .accessibilityAdjustableAction { direction in
-            let next: Double
-            switch direction {
-            case .increment: next = shown + step
-            case .decrement: next = shown - step
-            @unknown default: return
-            }
-            let target = Self.clamped(next, to: range)
-            guard abs(target - value) > 1e-9 else { return }
-            Haptics.tick()
-            onCommit(target)
-        }
-
-        if isOpen {
-            SettingsTilePanel(item: item) {
-                HStack(spacing: 12) {
-                    Text(format(range.lowerBound))
-                    Slider(value: sliderValue, in: range, step: step) { editing in
-                        isDragging = editing
-                        if !editing { commitDraft() }
-                    }
-                    .accessibilityLabel(spoken ?? label)
-                    .accessibilityValue(format(shown))
-                    Text(format(range.upperBound))
-                }
-                .font(.footnote.monospacedDigit())
-                .foregroundStyle(Theme.secondaryText)
-            }
-        }
-    }
-
-    private var sliderValue: Binding<Double> {
-        Binding(
-            get: { draft ?? value },
-            set: { newValue in
-                draft = newValue
-                if !isDragging { commitDraft() }
-            }
-        )
-    }
-
-    private func commitDraft() {
-        guard let pending = draft else { return }
-        draft = nil
-        if abs(pending - value) > 1e-9 {
-            onCommit(pending)
-        }
-    }
-
-    /// The tile reads what the thumb shows. A saved value outside the range would disagree with it, and the
-    /// percent formatter converts to Int, which traps on a value out of range.
-    private static func clamped(_ value: Double, to range: ClosedRange<Double>) -> Double {
-        guard value.isFinite else { return range.lowerBound }
-        return min(max(value, range.lowerBound), range.upperBound)
-    }
-}
-
 // MARK: - Colors
 
 /// A color to choose: the tile shows it beside its name, and its picker is a row of swatches. `extra` goes under
@@ -831,6 +753,10 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
     let tone: TileTone
     /// The value drawn in a color of its own, as the accent's name is drawn in the accent.
     var valueColor: Color?
+    /// Off where another setting leaves the color nothing to color; the tile dims and its picker stays shut.
+    var isEnabled: Bool
+    /// What the tile shows in place of its value while it is dimmed, in two or three words.
+    var reason: String?
     let onSelect: (Choice) -> Void
     let swatch: (Choice, Bool) -> Swatch
     let extra: Extra
@@ -839,7 +765,8 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
 
     init(_ item: SettingsItem, _ label: String, options: [Choice], selection: Choice,
          name: @escaping (Choice) -> String, color: @escaping (Choice) -> Color, tone: TileTone,
-         valueColor: Color? = nil, onSelect: @escaping (Choice) -> Void,
+         valueColor: Color? = nil, isEnabled: Bool = true, reason: String? = nil,
+         onSelect: @escaping (Choice) -> Void,
          @ViewBuilder swatch: @escaping (Choice, Bool) -> Swatch, @ViewBuilder extra: () -> Extra) {
         self.item = item
         self.label = label
@@ -849,27 +776,32 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
         self.color = color
         self.tone = tone
         self.valueColor = valueColor
+        self.isEnabled = isEnabled
+        self.reason = reason
         self.onSelect = onSelect
         self.swatch = swatch
         self.extra = extra()
     }
 
     var body: some View {
-        let isOpen = menu.isOpen(item)
+        let isOpen = menu.isOpen(item) && isEnabled
+        let value = name(selection)
+        let note = isEnabled ? nil : reason
         Button {
             menu.toggle(item)
         } label: {
-            SettingsTileFace(item: item, label: label, value: name(selection), tone: tone, isActive: isOpen,
-                             swatch: color(selection), valueColor: valueColor)
+            SettingsTileFace(item: item, label: label, value: value, tone: tone, isActive: isOpen,
+                             swatch: color(selection), valueColor: valueColor, note: note, isDimmed: !isEnabled)
         }
         .buttonStyle(TilePressStyle())
+        .disabled(!isEnabled)
         .id(item)
         .accessibilityLabel(label)
-        .accessibilityValue(name(selection))
+        .accessibilityValue(note.map { "\(value), \($0)" } ?? value)
         .accessibilityHint(isOpen ? "Hides the colors." : "Shows the colors.")
         .settingsRevealFocus(item)
         .accessibilityAdjustableAction { direction in
-            guard let index = options.firstIndex(of: selection) else { return }
+            guard isEnabled, let index = options.firstIndex(of: selection) else { return }
             switch direction {
             case .increment:
                 if index + 1 < options.count { pick(options[index + 1]) }

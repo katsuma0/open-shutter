@@ -35,16 +35,21 @@ private struct FramingTiles: View {
 
 // MARK: - Viewfinder
 
-/// The tools drawn over the picture. The zebra level shows while zebras are on, and the false color scale while
-/// false color is.
+/// The tools drawn over the picture. The zebra level dims while zebras are off, and the false color scale shows
+/// while false color is on.
 private struct ViewfinderTiles: View {
     let model: CameraModel
+
+    /// 70 to 100% in fives. A level the old slider saved between them keeps a choice of its own.
+    private static let zebraSteps = percentSteps(70, through: 100, by: 5)
 
     var body: some View {
         let display = model.settings.display
         let fresh = CameraSettings.default.display
+        let zebra = pickerSteps(Self.zebraSteps, current: display.zebraThreshold, default: fresh.zebraThreshold,
+                                range: 0.7...1)
 
-        SettingsTileSection(.viewfinder, notes: Self.notes(display)) {
+        SettingsTileSection(.viewfinder) {
             SettingsChoiceTile(.histogram, "Histogram", options: HistogramStyle.allCases,
                                selection: display.histogram, title: \.title,
                                tone: .of(display.histogram, default: fresh.histogram, off: .off)) { style in
@@ -56,14 +61,17 @@ private struct ViewfinderTiles: View {
             SettingsToggleTile(.steadySign, TopBarItem.steadySign.title, model: model,
                                setting: \.display.showSteadySign,
                                hint: "The sign that says whether the phone is still enough, in Night and long shots.")
-            SettingsToggleTile(.zebras, "Zebras", model: model, setting: \.display.zebras)
-            if display.zebras {
-                SettingsSliderTile(.zebraLevel, "Zebra level", value: display.zebraThreshold, range: 0.7...1,
-                                   step: 0.01, standard: fresh.zebraThreshold, format: Formatting.percent) { level in
-                    model.updateSettings { $0.display.zebraThreshold = level }
-                }
+            SettingsToggleTile(.zebras, "Zebras", model: model, setting: \.display.zebras,
+                               hint: "Stripes highlights about to clip.")
+            // Always in the grid, so turning zebras on lights it where it stands.
+            SettingsChoiceTile(.zebraLevel, "Zebra level", options: zebra.options, selection: zebra.selection,
+                               title: Formatting.percent,
+                               tone: zebra.selection == fresh.zebraThreshold ? .plain : .set,
+                               isEnabled: display.zebras, reason: "Zebras off") { level in
+                model.updateSettings { $0.display.zebraThreshold = level }
             }
-            SettingsToggleTile(.falseColor, "False color", model: model, setting: \.display.falseColor)
+            SettingsToggleTile(.falseColor, "False color", model: model, setting: \.display.falseColor,
+                               hint: "Paints brightness as color.")
             if display.falseColor {
                 FalseColorLegend()
                     .padding(Theme.Tile.padding)
@@ -73,31 +81,24 @@ private struct ViewfinderTiles: View {
             }
         }
     }
-
-    private static func notes(_ display: DisplaySettings) -> [String?] {
-        [
-            display.zebras ? "Zebras stripe highlights about to clip." : nil,
-            display.falseColor ? "False color paints brightness as color." : nil,
-        ]
-    }
 }
 
 // MARK: - Look
 
-/// Light or dark for the gallery, and the accent color everywhere. Settings stays dark, like the camera.
+/// Light or dark for the gallery and the timer, and the accent color everywhere. Settings stays dark, like the
+/// camera, so the first tile's name says where its look goes.
 private struct LookTiles: View {
     let model: CameraModel
-
-    private static let note = "Appearance is for the gallery and the timer. Settings stays dark, like the camera."
 
     var body: some View {
         let appearance = model.settings.appearance
         let fresh = CameraSettings.default.appearance
 
-        SettingsTileSection(.look, notes: [Self.note]) {
-            SettingsChoiceTile(.appearance, "Appearance", options: AppearanceScheme.allCases,
+        SettingsTileSection(.look) {
+            SettingsChoiceTile(.appearance, "Gallery look", options: AppearanceScheme.allCases,
                                selection: appearance.scheme, title: \.title,
-                               tone: appearance.scheme == fresh.scheme ? .plain : .set) { scheme in
+                               tone: appearance.scheme == fresh.scheme ? .plain : .set,
+                               hint: "The gallery and the timer.") { scheme in
                 model.updateSettings { $0.appearance.scheme = scheme }
             }
             // The name is drawn in the accent it names, with the camera's modes in it under the swatches.

@@ -302,7 +302,7 @@ struct QuickSettingsDrawer: View {
             let isOwn = long.scene == .custom
             return QuickTileContent(label: "BLEND", spokenLabel: "Blend", value: long.blend.title,
                                     tone: isOwn ? .set : .plain,
-                                    hint: isOwn ? long.blend.detail : QuickChoices.blendLeavesScene(long.scene))
+                                    hint: isOwn ? long.blend.detail : NightText.blendLeavesScene(long.scene))
 
         case .tracking:
             let isOn = settings.focusOptions.continuousTracking
@@ -662,21 +662,13 @@ private enum QuickChoices {
             CameraStripOption(id: choice.rawValue, title: choice.title, isSelected: choice == stability) {
                 QuickActions.set(\.night.stability, to: choice, model)
             }
-        }, note: stabilityNote(stability))
-    }
-
-    private static func stabilityNote(_ choice: NightStabilityChoice) -> String {
-        switch choice {
-        case .tripod: return "Planned for a tripod."
-        case .handheld: return "Planned for the hand, with shorter frames."
-        case .automatic: return "Follows the motion sensor."
-        }
+        }, note: NightText.stabilityNote(stability))
     }
 
     /// Real, Blur and Trails. A scene comes with its own, so another one makes it Manual night, as in Settings.
     static func blend(_ model: CameraModel) -> CameraStripRow {
         let long = model.settings.longExposure
-        let note = long.scene == .custom ? long.blend.detail : blendLeavesScene(long.scene)
+        let note = long.scene == .custom ? long.blend.detail : NightText.blendLeavesScene(long.scene)
         return CameraStripRow(options: StackBlend.allCases.map { blend in
             CameraStripOption(id: blend.rawValue, title: blend.title, hint: blend.detail,
                               isSelected: blend == long.blend) {
@@ -684,10 +676,6 @@ private enum QuickChoices {
                 model.setLongExposureBlend(blend)
             }
         }, note: note)
-    }
-
-    static func blendLeavesScene(_ scene: LongExposureScene) -> String {
-        "Changing the blend turns \(NightText.title(scene)) into \(NightText.manualNightTitle)."
     }
 
     /// C1 to C3, to use one or to save the current setup in one. A slot with a name keeps it when the current setup

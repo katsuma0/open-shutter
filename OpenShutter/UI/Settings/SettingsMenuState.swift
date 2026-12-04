@@ -132,6 +132,35 @@ enum SettingsItem: Hashable {
     }
 
     var tab: SettingsTab { section.tab }
+
+    /// A tile with a picker under it, so a search for it opens there with the value in use lit. Switches, links,
+    /// facts and Reset have none, and neither do Resolution and Zoom ticks, whose two values switch on a tap. Every
+    /// case is listed, so a new tile has to say which it is.
+    var hasPicker: Bool {
+        switch self {
+        case .setup, .aspect, .format, .quality, .raw, .processing,
+             .focusRange, .faceFocus, .magnifier, .peaking, .peakingColor, .peakingLevel,
+             .slowestShutter, .metering, .faceExposure, .apertureSpeed,
+             .nightStability, .nightMaxISO, .blend, .bulbLimit,
+             .grid, .histogram, .zebraLevel, .appearance, .accent,
+             .videoResolution, .frameRate, .codec, .colorMode, .stabilization, .videoHDR,
+             .volumeUp, .volumeDown, .haptics:
+            return true
+        case .resolution, .zoomTicks,
+             .livePhoto, .depth, .constantColor, .lensCorrection, .mirrorFront, .silentShutter, .fasterShooting,
+             .location, .photoDetails,
+             .smoothFocus, .tracking,
+             .lowLightBoost, .toneMapping, .nightAlign, .batterySaver, .longAlign,
+             .level, .readout, .steadySign, .zebras, .falseColor,
+             .lowLightNoise, .shutterAngle, .sound, .audioPlayback, .windNoise,
+             .hardwareButtons, .cameraControl, .lensSwitching, .selectionTicks,
+             .largerText, .solidButtons, .reduceMotion, .leftHanded, .speakStatus,
+             .keepMode, .keepLens, .keepExposure,
+             .photoInfo, .thisCamera,
+             .version, .thisIPhone, .simulated, .reset:
+            return false
+        }
+    }
 }
 
 /// The pages Settings pushes, for what is too long for a tile's picker: a list to order, text to type, a tool.
@@ -231,8 +260,8 @@ final class SettingsMenuState {
         withAnimation(Theme.Motion.grow) { expanded = nil }
     }
 
-    /// A search result: the tile's tab, its picker open when the setting is inside it, and a brief light on the tile.
-    /// The tab changes without a slide, behind the search that is closing.
+    /// A search result: the tile's tab, its picker open where it has one, and a brief light on the tile. The tab
+    /// changes without a slide, behind the search that is closing.
     func reveal(_ item: SettingsItem, opening: Bool) {
         var instant = Transaction(animation: nil)
         instant.disablesAnimations = true

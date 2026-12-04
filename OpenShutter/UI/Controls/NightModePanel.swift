@@ -284,6 +284,22 @@ enum NightText {
     /// What the night shot does, for VoiceOver.
     static let nightDetail = "Averages frames for a clean, bright picture."
 
+    /// What each way of planning the night shot's frames means. The quick settings strip and Settings' Tripod or
+    /// handheld tile both say it this way.
+    static func stabilityNote(_ choice: NightStabilityChoice) -> String {
+        switch choice {
+        case .tripod: return "Planned for a tripod."
+        case .handheld: return "Planned for the hand, with shorter frames."
+        case .automatic: return "Follows the motion sensor."
+        }
+    }
+
+    /// A scene comes with its own blend, so another one makes it Manual night (CameraModel.commit). The quick
+    /// settings and Settings both warn with this line.
+    static func blendLeavesScene(_ scene: LongExposureScene) -> String {
+        "Changing the blend turns \(title(scene)) into \(manualNightTitle)."
+    }
+
     /// The ISO the frames use is on screen already: the ISO chip of Manual night, or the readout line the night shot
     /// and the other scenes show above the lens buttons, which Settings can switch off.
     @MainActor

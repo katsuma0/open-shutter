@@ -8,11 +8,12 @@ import CameraCore
 /// copyright, the tools) opens a page. Every control reads `model.settings` and writes through the model, which saves
 /// the change and re-applies it to the camera.
 ///
-/// Settings is always dark, like the camera it sets; the Appearance setting is for the gallery and the timer. The
-/// tabs sort every setting, so nothing is hidden: the stored Advanced settings flag (`interface.advancedSettings`)
-/// is kept, but no longer read here.
+/// Settings is always dark, like the camera it sets; Gallery look is for the gallery and the timer. The tabs sort
+/// every setting, so nothing is hidden: the stored Advanced settings flag (`interface.advancedSettings`) is kept,
+/// but no longer read here.
 ///
-/// The search above the tabs finds any setting by name, or by what it does, and goes to its tile, lit for a moment.
+/// The search above the tabs finds any setting by name, or by what it does, with the words in any order, and goes to
+/// its tile, lit for a moment, with its picker open where it has one. The Search key takes the first result.
 struct SettingsView: View {
     @Bindable var model: CameraModel
 
@@ -36,6 +37,7 @@ struct SettingsView: View {
             .background(Theme.background.ignoresSafeArea())
             .searchable(text: $query, isPresented: $isSearching,
                         placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .onSubmit(of: .search) { revealTopHit() }
             .autocorrectionDisabled()
             .navigationDestination(for: SettingsPage.self) { page in
                 SettingsDestination(page: page, model: model)
@@ -63,12 +65,22 @@ struct SettingsView: View {
         }
     }
 
-    /// A result with a tile: the search closes on the tile's tab, which scrolls to the tile and lights it.
+    /// A result with a tile: the search closes on the tile's tab, which scrolls to the tile and lights it, with its
+    /// picker open where it has one, so the value in use is lit and the next is one tap away.
     private func reveal(_ entry: SettingsSearchEntry) {
         guard case .tile(let item) = entry.target else { return }
-        menu.reveal(item, opening: entry.opensPicker)
+        menu.reveal(item, opening: item.hasPicker)
         query = ""
         isSearching = false
+    }
+
+    /// The Search key takes the first result, as a tap on it would: its tile, or its page pushed over the search.
+    private func revealTopHit() {
+        guard let top = SettingsSearchEntry.hits(for: query, on: model).first else { return }
+        switch top.target {
+        case .tile: reveal(top)
+        case .page(let page): path.append(page)
+        }
     }
 }
 

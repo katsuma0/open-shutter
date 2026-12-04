@@ -75,7 +75,7 @@ private struct VideoFormatTiles: View {
             recordable = recordable && caps.videoCodecs.contains(video.codec)
                 && caps.stabilizationModes.contains(video.stabilization)
         } else {
-            notes.append("Some choices show only while the camera is in Video.")
+            notes.append("Codec and stabilization list more in Video.")
         }
         if !recordable {
             notes.append("This camera can't record this exactly, so video uses the closest it has.")
@@ -96,7 +96,7 @@ private struct VideoImageTiles: View {
         let caps = model.capabilities
         let hdrAvailable = Self.videoHDRAvailable(caps)
 
-        SettingsTileSection(.videoImage, notes: [Self.note(caps: caps)]) {
+        SettingsTileSection(.videoImage) {
             SettingsChoiceTile(.stabilization, "Stabilization",
                                options: pickerOptions(caps.stabilizationModes, current: video.stabilization),
                                selection: video.stabilization, title: \.title,
@@ -105,12 +105,13 @@ private struct VideoImageTiles: View {
                 model.updateSettings { $0.video.stabilization = mode }
             }
             SettingsChoiceTile(.videoHDR, "Video HDR", options: TriState.allCases, selection: hdr, title: \.title,
-                               tone: .of(hdr), isEnabled: hdrAvailable) { state in
+                               tone: .of(hdr), isEnabled: hdrAvailable, reason: TileReason.notOnCamera) { state in
                 model.updateSettings { $0.exposure.videoHDR = state }
             }
             SettingsToggleTile(.lowLightNoise, "Low light noise reduction", model: model,
                                setting: \.video.lowLightNoiseReduction,
-                               isEnabled: caps.lowLightVideoNoiseReductionSupported)
+                               isEnabled: caps.lowLightVideoNoiseReductionSupported,
+                               reason: Self.lowLightNoiseReason(isVideoMode: model.settings.mode == .video))
             SettingsToggleTile(.shutterAngle, "Show shutter angle", model: model, setting: \.video.showShutterAngle,
                                hint: "Shows the shutter as an angle, such as 180 degrees, while filming.")
         }
@@ -122,11 +123,12 @@ private struct VideoImageTiles: View {
         caps.videoHDRSupported || caps.formats.contains(where: \.supportsVideoHDR)
     }
 
-    private static func note(caps: CameraCapabilities) -> String? {
-        var unavailable = UnavailableFeatures()
-        unavailable.note("video HDR", supported: videoHDRAvailable(caps))
-        unavailable.noteFromIOS27("low light noise reduction", supported: caps.lowLightVideoNoiseReductionSupported)
-        return unavailable.text
+    /// The system and the build come first. Past them the flag comes from the active format, which outside Video is
+    /// a photo format, so there the camera can't yet say whether it has it.
+    private static func lowLightNoiseReason(isVideoMode: Bool) -> String {
+        let reason = TileReason.fromIOS27
+        guard reason == TileReason.notOnCamera, !isVideoMode else { return reason }
+        return "Set in Video"
     }
 }
 
@@ -137,23 +139,24 @@ private struct SoundTiles: View {
 
     var body: some View {
         let audio = model.settings.video.audio
+        let playback = audio && model.settings.video.allowAudioPlayback
 
-        SettingsTileSection(.sound, notes: [VideoTileText.audioPlaybackNote]) {
+        SettingsTileSection(.sound, notes: [playback ? VideoTileText.audioPlaybackNote : nil]) {
             SettingsToggleTile(.sound, "Record sound", model: model, setting: \.video.audio)
             // Without sound the camera leaves the audio session alone, so other apps keep playing anyway.
             SettingsToggleTile(.audioPlayback, "Allow audio playback", model: model,
                                setting: \.video.allowAudioPlayback,
-                               isEnabled: audio)
+                               isEnabled: audio, reason: "Sound off")
             SettingsToggleTile(.windNoise, "Wind noise reduction", model: model, setting: \.video.windNoiseReduction,
-                               isEnabled: audio)
+                               isEnabled: audio, reason: "Sound off")
         }
     }
 }
 
 /// Words the video tiles share.
 enum VideoTileText {
-    /// What allowing audio playback means for the recording.
-    static let audioPlaybackNote = "Audio playback keeps music on while you film, and the mic may pick it up."
+    /// What allowing audio playback means for the recording, while it is on.
+    static let audioPlaybackNote = "The mic may pick up the music."
 
     /// "30 fps". The saved rate is shown even when the camera lacks it, and Formatting.frameRate converts to Int,
     /// which traps on a value out of range.

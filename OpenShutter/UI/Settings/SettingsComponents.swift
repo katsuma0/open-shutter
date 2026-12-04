@@ -40,6 +40,25 @@ func pickerNumbers(_ supported: [Double], current: Double) -> [Double] {
     supported.contains(current) ? supported : (supported + [current]).sorted()
 }
 
+/// A value on a scale, offered as `steps`: the step within `tolerance` of the saved value is the one lit, so a value
+/// that drifted by a rounding error still lands on it. A saved value between steps, as the sliders before these
+/// strips could leave, keeps a choice of its own in order, so the strip still shows what is set. It is clamped to
+/// `range` first, and one that isn't a number reads as `fallback`: ForEach can't tell one NaN from another.
+func pickerSteps(_ steps: [Double], current: Double, default fallback: Double, range: ClosedRange<Double>,
+                 tolerance: Double = 0.005) -> (options: [Double], selection: Double) {
+    let value = current.isFinite ? min(max(current, range.lowerBound), range.upperBound) : fallback
+    if let step = steps.first(where: { abs($0 - value) <= tolerance }) {
+        return (steps, step)
+    }
+    return ((steps + [value]).sorted(), value)
+}
+
+/// Whole percents from `low` to `high` in steps of `by`, as fractions. Divided from whole numbers, so each step is
+/// the same Double as the literal a default is written with: 95 / 100 is 0.95 exactly as `0.95` is.
+func percentSteps(_ low: Int, through high: Int, by step: Int) -> [Double] {
+    stride(from: low, through: high, by: step).map { Double($0) / 100 }
+}
+
 extension View {
     /// A section header in the instrument's spaced small capitals, as the info panel and the camera's dial headers
     /// write their labels.
@@ -108,42 +127,27 @@ struct SettingsTextRow: View {
     }
 }
 
-/// Names of dimmed tiles, turned into one sentence for the note that explains them.
-struct UnavailableFeatures {
-    private var missing: [String] = []
-    private var needsIOS26: [String] = []
-    private var needsNewerSystem: [String] = []
-    private var needsNewerBuild: [String] = []
-
-    mutating func note(_ name: String, supported: Bool) {
-        if !supported { missing.append(name) }
-    }
+/// Why a tile is dimmed, in the two or three words it shows in place of its value. A tile that depends on another
+/// setting names that setting where it stands ("Sound off"); these are the reasons the phone itself gives.
+enum TileReason {
+    /// The camera in use lacks it, as another lens or iPhone may not.
+    static let notOnCamera = "Not on this camera"
 
     /// Every build compiles iOS 26 features, so only an older system or the camera can be the reason.
-    mutating func noteFromIOS26(_ name: String, supported: Bool) {
-        guard !supported else { return }
-        if Self.runsIOS26 {
-            missing.append(name)
-        } else {
-            needsIOS26.append(name)
-        }
+    static var fromIOS26: String {
+        runsIOS26 ? notOnCamera : "Needs iOS 26"
+    }
+
+    /// For iOS 27 features an older system, or a build without them, is the honest reason, not the camera.
+    static var fromIOS27: String {
+        if !runsIOS27 { return "Needs iOS 27" }
+        if !hasIOS27Code { return "Needs update" }
+        return notOnCamera
     }
 
     static var runsIOS26: Bool {
         if #available(iOS 26.0, *) { return true }
         return false
-    }
-
-    /// For iOS 27 features an older system, or a build without them, is the honest reason, not the camera.
-    mutating func noteFromIOS27(_ name: String, supported: Bool) {
-        guard !supported else { return }
-        if !Self.runsIOS27 {
-            needsNewerSystem.append(name)
-        } else if !Self.hasIOS27Code {
-            needsNewerBuild.append(name)
-        } else {
-            missing.append(name)
-        }
     }
 
     static var runsIOS27: Bool {
@@ -158,24 +162,6 @@ struct UnavailableFeatures {
         #else
         return false
         #endif
-    }
-
-    var text: String? {
-        var sentences: [String] = []
-        if !missing.isEmpty {
-            sentences.append("Not on this camera: \(ListFormatter.localizedString(byJoining: missing)).")
-        }
-        if !needsIOS26.isEmpty {
-            sentences.append("Needs iOS 26: \(ListFormatter.localizedString(byJoining: needsIOS26)).")
-        }
-        if !needsNewerSystem.isEmpty {
-            sentences.append("Needs iOS 27: \(ListFormatter.localizedString(byJoining: needsNewerSystem)).")
-        }
-        if !needsNewerBuild.isEmpty {
-            let names = ListFormatter.localizedString(byJoining: needsNewerBuild)
-            sentences.append("Needs a newer version of Open Shutter: \(names).")
-        }
-        return sentences.isEmpty ? nil : sentences.joined(separator: " ")
     }
 }
 
