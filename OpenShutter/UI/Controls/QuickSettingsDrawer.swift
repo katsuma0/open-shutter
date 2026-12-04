@@ -212,7 +212,9 @@ struct QuickSettingsDrawer: View {
             // The photo output leaves Bayer RAW out of zoomed shots, macro's among them. The strip still opens, so
             // RAW can be turned off.
             let zoomed = !stacked && isOn && model.rawBlockedByZoom
-            var face = QuickTileContent(label: "RAW", spokenLabel: "RAW", value: raw.title, tone: isOn ? .set : .off)
+            // Lit only while RAW is saved, as the bar's Format face drops +RAW in a stack or a zoom.
+            var face = QuickTileContent(label: "RAW", spokenLabel: "RAW", value: raw.title,
+                                        tone: isOn && !stacked && !zoomed ? .set : .off)
             if stacked {
                 face.isEnabled = false
                 face.note = "Not in stacks"
@@ -306,10 +308,11 @@ struct QuickSettingsDrawer: View {
 
         case .tracking:
             let isOn = settings.focusOptions.continuousTracking
-            var face = QuickTileContent(label: "TRACKING", spokenLabel: "Subject tracking",
-                                        value: isOn ? "On" : "Off", tone: isOn ? .set : .off)
             // Tracking moves autofocus; a lens held where it was set has nothing to follow with.
-            if model.effectiveFocus.lensPosition != nil {
+            let held = model.effectiveFocus.lensPosition != nil
+            var face = QuickTileContent(label: "TRACKING", spokenLabel: "Subject tracking",
+                                        value: isOn ? "On" : "Off", tone: isOn && !held ? .set : .off)
+            if held {
                 face.isEnabled = false
                 face.note = "Manual focus"
                 face.hint = "Tracking follows a subject with autofocus."
