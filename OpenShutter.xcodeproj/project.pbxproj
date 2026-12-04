@@ -8,10 +8,36 @@
 
 /* Begin PBXBuildFile section */
 		0A1B2C3D4E5F600000000012 /* CameraCore in Frameworks */ = {isa = PBXBuildFile; productRef = 0A1B2C3D4E5F600000000011 /* CameraCore */; };
+		0A1B2C3D4E5F60000000010C /* OpenShutterWidgets.appex in Embed Foundation Extensions */ = {isa = PBXBuildFile; fileRef = 0A1B2C3D4E5F600000000101 /* OpenShutterWidgets.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 /* End PBXBuildFile section */
+
+/* Begin PBXContainerItemProxy section */
+		0A1B2C3D4E5F60000000010E /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = 0A1B2C3D4E5F600000000001 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = 0A1B2C3D4E5F600000000103;
+			remoteInfo = OpenShutterWidgets;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		0A1B2C3D4E5F60000000010D /* Embed Foundation Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				0A1B2C3D4E5F60000000010C /* OpenShutterWidgets.appex in Embed Foundation Extensions */,
+			);
+			name = "Embed Foundation Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		0A1B2C3D4E5F600000000005 /* OpenShutter.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = OpenShutter.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		0A1B2C3D4E5F600000000101 /* OpenShutterWidgets.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = OpenShutterWidgets.appex; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedBuildFileExceptionSet section */
@@ -19,6 +45,20 @@
 			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
 			membershipExceptions = (
 				Info.plist,
+			);
+			target = 0A1B2C3D4E5F600000000006 /* OpenShutter */;
+		};
+		0A1B2C3D4E5F60000000010A /* Exceptions for "OpenShutterWidgets" folder in "OpenShutterWidgets" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				Info.plist,
+			);
+			target = 0A1B2C3D4E5F600000000103 /* OpenShutterWidgets */;
+		};
+		0A1B2C3D4E5F60000000010B /* Exceptions for "OpenShutterWidgets" folder in "OpenShutter" target */ = {
+			isa = PBXFileSystemSynchronizedBuildFileExceptionSet;
+			membershipExceptions = (
+				ShutterRoute.swift,
 			);
 			target = 0A1B2C3D4E5F600000000006 /* OpenShutter */;
 		};
@@ -33,6 +73,15 @@
 			path = OpenShutter;
 			sourceTree = "<group>";
 		};
+		0A1B2C3D4E5F600000000102 /* OpenShutterWidgets */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			exceptions = (
+				0A1B2C3D4E5F60000000010A /* Exceptions for "OpenShutterWidgets" folder in "OpenShutterWidgets" target */,
+				0A1B2C3D4E5F60000000010B /* Exceptions for "OpenShutterWidgets" folder in "OpenShutter" target */,
+			);
+			path = OpenShutterWidgets;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -44,6 +93,13 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0A1B2C3D4E5F600000000105 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXFrameworksBuildPhase section */
 
 /* Begin PBXGroup section */
@@ -51,6 +107,7 @@
 			isa = PBXGroup;
 			children = (
 				0A1B2C3D4E5F600000000004 /* OpenShutter */,
+				0A1B2C3D4E5F600000000102 /* OpenShutterWidgets */,
 				0A1B2C3D4E5F600000000003 /* Products */,
 			);
 			sourceTree = "<group>";
@@ -59,6 +116,7 @@
 			isa = PBXGroup;
 			children = (
 				0A1B2C3D4E5F600000000005 /* OpenShutter.app */,
+				0A1B2C3D4E5F600000000101 /* OpenShutterWidgets.appex */,
 			);
 			name = Products;
 			sourceTree = "<group>";
@@ -73,10 +131,12 @@
 				0A1B2C3D4E5F600000000007 /* Sources */,
 				0A1B2C3D4E5F600000000008 /* Frameworks */,
 				0A1B2C3D4E5F600000000009 /* Resources */,
+				0A1B2C3D4E5F60000000010D /* Embed Foundation Extensions */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				0A1B2C3D4E5F60000000010F /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				0A1B2C3D4E5F600000000004 /* OpenShutter */,
@@ -89,6 +149,28 @@
 			productReference = 0A1B2C3D4E5F600000000005 /* OpenShutter.app */;
 			productType = "com.apple.product-type.application";
 		};
+		0A1B2C3D4E5F600000000103 /* OpenShutterWidgets */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 0A1B2C3D4E5F600000000107 /* Build configuration list for PBXNativeTarget "OpenShutterWidgets" */;
+			buildPhases = (
+				0A1B2C3D4E5F600000000104 /* Sources */,
+				0A1B2C3D4E5F600000000105 /* Frameworks */,
+				0A1B2C3D4E5F600000000106 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				0A1B2C3D4E5F600000000102 /* OpenShutterWidgets */,
+			);
+			name = OpenShutterWidgets;
+			packageProductDependencies = (
+			);
+			productName = OpenShutterWidgets;
+			productReference = 0A1B2C3D4E5F600000000101 /* OpenShutterWidgets.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
 /* End PBXNativeTarget section */
 
 /* Begin PBXProject section */
@@ -100,6 +182,9 @@
 				LastUpgradeCheck = 2600;
 				TargetAttributes = {
 					0A1B2C3D4E5F600000000006 = {
+						CreatedOnToolsVersion = 26.0;
+					};
+					0A1B2C3D4E5F600000000103 = {
 						CreatedOnToolsVersion = 26.0;
 					};
 				};
@@ -122,12 +207,20 @@
 			projectRoot = "";
 			targets = (
 				0A1B2C3D4E5F600000000006 /* OpenShutter */,
+				0A1B2C3D4E5F600000000103 /* OpenShutterWidgets */,
 			);
 		};
 /* End PBXProject section */
 
 /* Begin PBXResourcesBuildPhase section */
 		0A1B2C3D4E5F600000000009 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		0A1B2C3D4E5F600000000106 /* Resources */ = {
 			isa = PBXResourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
@@ -144,7 +237,22 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		0A1B2C3D4E5F600000000104 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
+
+/* Begin PBXTargetDependency section */
+		0A1B2C3D4E5F60000000010F /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = 0A1B2C3D4E5F600000000103 /* OpenShutterWidgets */;
+			targetProxy = 0A1B2C3D4E5F60000000010E /* PBXContainerItemProxy */;
+		};
+/* End PBXTargetDependency section */
 
 /* Begin XCBuildConfiguration section */
 		0A1B2C3D4E5F60000000000C /* Debug */ = {
@@ -346,6 +454,62 @@
 			};
 			name = Release;
 		};
+		0A1B2C3D4E5F600000000108 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = OpenShutterWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Open Shutter";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ca.katsuma.openshutter.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		0A1B2C3D4E5F600000000109 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = "";
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = OpenShutterWidgets/Info.plist;
+				INFOPLIST_KEY_CFBundleDisplayName = "Open Shutter";
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+					"@executable_path/../../Frameworks",
+				);
+				MARKETING_VERSION = 1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = ca.katsuma.openshutter.widgets;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SUPPORTS_MAC_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SUPPORTS_XR_DESIGNED_FOR_IPHONE_IPAD = NO;
+				SWIFT_EMIT_LOC_STRINGS = YES;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -363,6 +527,15 @@
 			buildConfigurations = (
 				0A1B2C3D4E5F60000000000E /* Debug */,
 				0A1B2C3D4E5F60000000000F /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		0A1B2C3D4E5F600000000107 /* Build configuration list for PBXNativeTarget "OpenShutterWidgets" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				0A1B2C3D4E5F600000000108 /* Debug */,
+				0A1B2C3D4E5F600000000109 /* Release */,
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Release;

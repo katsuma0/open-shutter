@@ -1,4 +1,5 @@
 import SwiftUI
+import CameraCore
 
 @main
 struct OpenShutterApp: App {
@@ -10,13 +11,26 @@ struct OpenShutterApp: App {
         CameraModel.onLookChange = { appearance, accessibility in
             AppearanceStore.shared.update(appearance: appearance, accessibility: accessibility)
         }
-        _model = State(initialValue: CameraModel(backend: OpenShutterApp.makeBackend()))
+        let model = CameraModel(backend: OpenShutterApp.makeBackend())
+        _model = State(initialValue: model)
+        // A Lock Screen widget or a control opened the app, so the camera comes to the front. The gallery stays, as
+        // its editor may hold changes, and a NIGHT already up keeps its long exposure scene.
+        ShutterRoute.handler = { route in
+            model.isSettingsPresented = false
+            model.isDrawerOpen = false
+            if route == .night, model.settings.mode.carouselMode != .night {
+                model.selectCarouselMode(.night)
+            }
+        }
     }
 
     var body: some Scene {
         WindowGroup {
             CameraScreen(model: model)
                 .preferredColorScheme(.dark)
+                .onOpenURL { url in
+                    if let route = ShutterRoute(url: url) { ShutterRoute.open(route) }
+                }
         }
     }
 

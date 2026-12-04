@@ -15,5 +15,16 @@
 	<array>
 		<string>photos-redirect</string>
 	</array>
+	<key>CFBundleURLTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleURLName</key>
+			<string>ca.katsuma.openshutter</string>
+			<key>CFBundleURLSchemes</key>
+			<array>
+				<string>openshutter</string>
+			</array>
+		</dict>
+	</array>
 </dict>
 </plist>
