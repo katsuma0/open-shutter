@@ -141,7 +141,7 @@ enum TileReason {
     /// For iOS 27 features an older system, or a build without them, is the honest reason, not the camera.
     static var fromIOS27: String {
         if !runsIOS27 { return "Needs iOS 27" }
-        if !hasIOS27Code { return "Needs update" }
+        if !hasIOS27Code { return "Needs app update" }
         return notOnCamera
     }
 
