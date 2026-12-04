@@ -3,9 +3,6 @@ import UIKit
 import Photos
 import PhotosUI
 import AVKit
-// VideoPlayer lives in AVKit's SwiftUI overlay. Xcode loads it from the imports above; naming it keeps it visible to
-// compilers that don't load cross-import overlays on their own.
-import _AVKit_SwiftUI
 import CameraCore
 
 /// One page of the viewer: a photo, a Live Photo or a video, fitted on black.
@@ -544,8 +541,8 @@ struct LivePhotoBadge {
 
 // MARK: - Video
 
-/// A video opens on its still frame, where the zoom from the grid lands, and the player fades in over it once it can
-/// play. An iCloud video shows its download on the ring photos use.
+/// A video opens on its still frame, where the zoom from the grid lands, and the player fades in over it once it has
+/// drawn its own first frame. An iCloud video shows its download on the ring photos use.
 private struct VideoPage: View {
     let asset: PHAsset
     let manager: PHImageManager
@@ -553,7 +550,7 @@ private struct VideoPage: View {
     @State private var player: AVPlayer?
     /// The video's frame from PhotoKit, over the player until the player can draw its own.
     @State private var poster: UIImage?
-    /// The player can play, so its own picture shows and the poster has gone.
+    /// The player has drawn its first frame, or the item failed, so the poster has gone.
     @State private var isReady = false
     /// How far an iCloud video has come down, while PhotoKit says.
     @State private var progress: Double?
@@ -565,7 +562,10 @@ private struct VideoPage: View {
             let request = PosterRequest(asset, size: proxy.size, scale: displayScale)
             ZStack {
                 if let player {
-                    VideoPlayer(player: player)
+                    PlayerView(player: player) {
+                        guard !isReady else { return }
+                        withAnimation(Theme.Motion.fade) { isReady = true }
+                    }
                 } else if failed {
                     Label("This video couldn't be loaded.", systemImage: "exclamationmark.triangle")
                         .font(.footnote)
@@ -604,9 +604,10 @@ private struct VideoPage: View {
         }
     }
 
-    /// The player, then the wait until it can play, when its own picture takes over from the poster. An item that
-    /// fails drops the poster too, so the player shows what it has, as it did before there was a poster. A page that
-    /// comes back before then waits again for the player it already has.
+    /// The player, then the wait until its item can play or has failed. A ready item keeps the poster until the player
+    /// has drawn its first frame (PlayerView), since an item can play before anything is on screen. A failed one never
+    /// draws, so its poster goes now and the player shows what it has, as it did before there was a poster. A page
+    /// that comes back before then waits again for the player it already has.
     private func load() async {
         if player == nil {
             guard let item = await requestItem() else {
@@ -626,7 +627,7 @@ private struct VideoPage: View {
         }
         guard !isReady, let item = player?.currentItem else { return }
         await Self.settled(item)
-        guard !Task.isCancelled else { return }
+        guard !Task.isCancelled, item.status == .failed else { return }
         withAnimation(Theme.Motion.fade) { isReady = true }
     }
 
@@ -669,6 +670,43 @@ private struct VideoPage: View {
         for await status in statuses where status != .unknown {
             return
         }
+    }
+}
+
+/// AVKit's player, the one VideoPlayer shows, which also says when its first frame is on screen. VideoPlayer doesn't,
+/// and a poster lifted when the item can play fades to black before the picture comes.
+private struct PlayerView: UIViewControllerRepresentable {
+    let player: AVPlayer
+    let onFirstFrame: () -> Void
+
+    func makeCoordinator() -> Coordinator { Coordinator() }
+
+    func makeUIViewController(context: Context) -> AVPlayerViewController {
+        let controller = AVPlayerViewController()
+        controller.player = player
+        let coordinator = context.coordinator
+        coordinator.onFirstFrame = onFirstFrame
+        coordinator.observation = controller.observe(\.isReadyForDisplay, options: [.initial, .new]) {
+            [weak coordinator] _, change in
+            guard change.newValue == true else { return }
+            // Later, outside the view update that made the controller, which mustn't change state.
+            DispatchQueue.main.async { coordinator?.onFirstFrame?() }
+        }
+        return controller
+    }
+
+    func updateUIViewController(_ controller: AVPlayerViewController, context: Context) {
+        context.coordinator.onFirstFrame = onFirstFrame
+        if controller.player !== player { controller.player = player }
+    }
+
+    static func dismantleUIViewController(_ controller: AVPlayerViewController, coordinator: Coordinator) {
+        coordinator.observation?.invalidate()
+    }
+
+    final class Coordinator {
+        var onFirstFrame: (() -> Void)?
+        var observation: NSKeyValueObservation?
     }
 }
 
