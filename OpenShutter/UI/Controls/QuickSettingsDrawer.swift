@@ -1,86 +1,155 @@
 import SwiftUI
 import CameraCore
 
-/// Glass panel under the top bar with the settings people change between shots that the bar itself has no room for.
-/// The dots button beside the shutter opens it. A tap on an item with choices lists them, as a tap on the bar's
-/// buttons does, so none is stepped through to reach the one wanted. An item that is on or off switches on a tap, and
-/// Resolution's tap takes the other of its two sizes. The photo's shape, the grid and the level are in Settings: they
-/// are set once, not between shots.
+/// The quick settings, laid out like a camera's Q menu: a grid of tiles under the top bar, each a setting's name in
+/// small capitals over its value, large. A value set by hand or a switch that is on is in the accent with its glow,
+/// one the camera picks carries the small A, and one that is off is gray. A tap on a switch flips it. A tap on a tile
+/// with more values opens them in a strip under the grid, grown out of the tile, so the value changes with one more
+/// tap and the picture stays in view; the tile again folds it away. The dots button beside the shutter opens the
+/// panel, and the same button, a tap outside it or a swipe on it puts it away.
 ///
-/// Each mode lists only what can work in it: a panel half full of dimmed items is mostly noise, and in VIDEO seven of
-/// the twelve did nothing. What can't work for a moment (a stacked MANUAL shutter, a zoom without RAW, a phone without
-/// a silent shutter) still dims in place and says why, as the top bar's buttons do.
+/// It holds what a camera's Q menu holds and the camera has no one-tap place for: the timer, the file, white balance
+/// where PHOTO has no chip for it, metering, the night shot's tripod or hand, a scene's blend, processing, the setups,
+/// the silent shutter, the battery saver and the viewfinder's aids. Exposure, focus and white balance where a chip
+/// sets them stay on their chips. The shape is the top bar's, one tap away.
+///
+/// Each mode lists only what can work in it: a panel half full of dimmed tiles is mostly noise. What can't work for a
+/// moment (a stacked MANUAL shutter, a zoom without RAW, a phone without a silent shutter) still dims in place and says
+/// why on the tile.
 struct QuickSettingsDrawer: View {
     @Bindable var model: CameraModel
     /// Set to show the timer sheet, which the camera screen presents.
     @Binding var timerSheetRequested: Bool
+    /// The tile whose values are open under the grid.
+    @State private var openItem: QuickItem? = nil
     /// The width of one of four columns, so a shorter row keeps the same columns and sits centred under the full ones.
     @State private var columnWidth: CGFloat = 0
+    @State private var gridWidth: CGFloat = 0
+    /// Each tile's middle across the grid, for its values to grow out of.
+    @State private var tileCenters: [QuickItem: CGFloat] = [:]
 
     private static let columns = 4
-    private static let columnSpacing: CGFloat = 2
+    private static let spacing: CGFloat = 6
 
     var body: some View {
-        let rows = Self.rows(Self.items(in: model.settings.mode))
-        VStack(spacing: 10) {
-            VStack(spacing: 12) {
+        let items = Self.items(model)
+        let rows = Self.rows(items)
+        // A tile that leaves with a change of mode or scene takes its values with it.
+        let open = openItem.flatMap { items.contains($0) ? $0 : nil }
+        VStack(spacing: 8) {
+            VStack(spacing: Self.spacing) {
                 ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
-                    HStack(spacing: Self.columnSpacing) {
-                        ForEach(row, id: \.self) { kind in
-                            item(kind)
-                                .frame(width: columnWidth > 0 ? columnWidth : nil)
-                                .frame(maxWidth: columnWidth > 0 ? nil : .infinity)
+                    HStack(spacing: Self.spacing) {
+                        ForEach(row, id: \.self) { item in
+                            QuickTile(face: Self.face(item, model: model), isOpen: open == item) {
+                                tapped(item)
+                            }
+                            .frame(width: columnWidth > 0 ? columnWidth : nil)
+                            .frame(maxWidth: columnWidth > 0 ? nil : .infinity)
+                            .onGeometryChange(for: CGFloat.self) { geometry in
+                                geometry.frame(in: .named(quickGridSpace)).midX
+                            } action: { center in
+                                tileCenters[item] = center
+                            }
                         }
                     }
                 }
             }
             .frame(maxWidth: .infinity)
+            .coordinateSpace(.named(quickGridSpace))
             .onGeometryChange(for: CGFloat.self) { geometry in
                 geometry.size.width
             } action: { width in
-                let column = max(0, (width - Self.columnSpacing * CGFloat(Self.columns - 1)) / CGFloat(Self.columns))
+                gridWidth = width
+                let column = max(0, (width - Self.spacing * CGFloat(Self.columns - 1)) / CGFloat(Self.columns))
                 if abs(column - columnWidth) > 0.5 { columnWidth = column }
+            }
+            if let open {
+                QuickTileValues(model: model, item: open, timerSheetRequested: $timerSheetRequested)
+                    .background(Theme.trackFill, in: RoundedRectangle(cornerRadius: Theme.Radius.tile,
+                                                                     style: .continuous))
+                    // A new strip for each tile, so one folds back into its tile as the next grows out of its own.
+                    .id(open)
+                    .transition(CameraPanels.growth(from: anchor(of: open)))
             }
             Capsule()
                 .fill(Theme.tertiaryText)
                 .frame(width: 36, height: 4)
                 .accessibilityHidden(true)
         }
-        .padding(.top, 14)
+        .animation(CameraPanels.motion, value: open)
+        .padding(.top, 8)
         .padding(.bottom, 8)
         .padding(.horizontal, 8)
         .frame(maxWidth: .infinity)
         // Offered the viewfinder's height by its container; the panel is only as tall as its rows.
         .fixedSize(horizontal: false, vertical: true)
-        .cameraGlass(in: RoundedRectangle(cornerRadius: 26, style: .continuous))
+        // Round the tiles' corners at the panel's margin, so the two curves run parallel.
+        .cameraGlass(in: RoundedRectangle(cornerRadius: Theme.Radius.tile + 8, style: .continuous))
         .padding(.horizontal, 8)
-        // Swiping the panel back up closes it, the way it came.
-        .gesture(
-            DragGesture(minimumDistance: 12)
-                .onEnded { value in
-                    if value.translation.height < -24 {
-                        close()
-                    }
-                }
-        )
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Quick settings")
-        .accessibilityAction(.escape) { close() }
+        // Up the way it came, or down as a dial goes.
+        .closesPanel(named: "Quick settings") {
+            close()
+        }
     }
 
-    private enum Item: Hashable {
-        case timer, format, raw, resolution, processing, setups, silent, batterySaver
-        case histogram, zebras, peaking, falseColor
+    private func close() {
+        withAnimation(Theme.spring) { model.isDrawerOpen = false }
     }
 
-    /// In the panel's order: the shot, then the exposure, then the viewfinder.
-    private static func items(in mode: CaptureMode) -> [Item] {
+    /// A switch flips and the size takes the other of its two; the rest open their values, and the same tile again
+    /// folds them away. Any tap moves the panel on from the strip that was open.
+    private func tapped(_ item: QuickItem) {
+        let toggle: WritableKeyPath<CameraSettings, Bool>?
+        switch item {
+        case .silent: toggle = \.capture.silentShutter
+        case .batterySaver: toggle = \.display.dimDuringLongShots
+        case .zebras: toggle = \.display.zebras
+        case .falseColor: toggle = \.display.falseColor
+        case .tracking: toggle = \.focusOptions.continuousTracking
+        default: toggle = nil
+        }
+        if let toggle {
+            openItem = nil
+            QuickActions.toggle(toggle, model)
+        } else if item == .resolution {
+            openItem = nil
+            QuickActions.stepResolution(model)
+        } else {
+            Haptics.tick()
+            openItem = openItem == item ? nil : item
+        }
+    }
+
+    /// The top of the strip, under the middle of its tile.
+    private func anchor(of item: QuickItem) -> UnitPoint {
+        guard gridWidth > 0, let center = tileCenters[item] else { return .top }
+        return UnitPoint(x: min(max(center / gridWidth, 0), 1), y: 0)
+    }
+
+    // MARK: - Tiles
+
+    /// In the panel's order: the shot, then the picture, then the camera, then the viewfinder.
+    private static func items(_ model: CameraModel) -> [QuickItem] {
+        let mode = model.settings.mode
+        let caps = model.capabilities
         // RAW, the size, processing and the silent shutter belong to single photos.
         let photo = mode == .photo || mode == .manual
-        var items: [Item] = []
+        var items: [QuickItem] = []
         // Video starts on the press and has a format of its own, in the top bar.
         if mode != .video { items += [.timer, .format] }
-        if photo { items += [.raw, .resolution, .processing] }
+        if photo { items += [.raw, .resolution] }
+        // MANUAL, VIDEO and Manual night set white balance on their chip, and the night shot and the scenes keep it
+        // on auto or the scene's: PHOTO is where nothing else on the camera reaches it.
+        if mode == .photo, caps.supportsCustomWhiteBalance { items.append(.whiteBalance) }
+        if caps.supportsMeteringArea { items.append(.metering) }
+        if photo { items.append(.processing) }
+        // The night shot plans its frames for a tripod or a hand; the scenes plan their own.
+        if mode == .night { items.append(.stability) }
+        // Manual night takes its blend from here; a scene that is given one becomes Manual night.
+        if mode == .long { items.append(.blend) }
+        // Tracking follows a subject with autofocus. NIGHT plans its focus for a still scene.
+        if !mode.usesStacking, caps.continuousAFTrackingSupported { items.append(.tracking) }
         items.append(.setups)
         if photo { items.append(.silent) }
         // The battery saver works on stacks: NIGHT's, and a MANUAL shutter past the hardware limit.
@@ -91,12 +160,12 @@ struct QuickSettingsDrawer: View {
     }
 
     /// Up to four a row, shared out evenly, so a short list is two even rows rather than a full one and a straggler.
-    private static func rows(_ items: [Item]) -> [[Item]] {
+    private static func rows(_ items: [QuickItem]) -> [[QuickItem]] {
         guard !items.isEmpty else { return [] }
         let count = (items.count + columns - 1) / columns
         let base = items.count / count
         let extra = items.count % count
-        var rows: [[Item]] = []
+        var rows: [[QuickItem]] = []
         var start = 0
         for index in 0..<count {
             let length = base + (index < extra ? 1 : 0)
@@ -106,502 +175,545 @@ struct QuickSettingsDrawer: View {
         return rows
     }
 
-    @ViewBuilder
-    private func item(_ kind: Item) -> some View {
-        switch kind {
-        case .timer: TimerItem(model: model, timerSheetRequested: $timerSheetRequested)
-        case .format: formatItem
-        case .raw: rawItem
-        case .resolution: resolutionItem
-        case .processing: processingItem
-        case .setups: SetupsItem(model: model)
-        case .silent: silentItem
-        case .batterySaver: batterySaverItem
-        case .histogram: histogramItem
-        case .zebras: zebraItem
-        case .peaking: peakingItem
-        case .falseColor: falseColorItem
-        }
-    }
+    /// What a tile shows and says. Worked out with the panel's body, which only redraws for a settings change: no
+    /// dial turns while the panel is open.
+    private static func face(_ item: QuickItem, model: CameraModel) -> QuickTileContent {
+        let settings = model.settings
+        let mode = settings.mode
+        switch item {
+        case .timer:
+            let schedule = settings.capture.schedule
+            let bracket = QuickActions.bracketInForce(model)
+            var face = QuickTileContent(label: "TIMER", spokenLabel: "Timer",
+                                        value: QuickActions.scheduleValue(schedule))
+            // The bracket the next press takes as well, as the top bar's Timer button shows it.
+            face.mark = bracket == nil ? nil : "BKT"
+            face.tone = schedule.isOff && bracket == nil ? .off : .set
+            face.spokenValue = ([schedule.summary] + (bracket.map { [$0.summary] } ?? [])).joined(separator: ", ")
+            if !QuickActions.timerApplies(model) {
+                face.isEnabled = false
+                face.note = "Not in bulb"
+                face.hint = "Bulb starts on the press itself."
+            }
+            return face
 
-    private func close() {
-        withAnimation(Theme.spring) { model.isDrawerOpen = false }
-    }
+        case .format:
+            // The format set, or HEIF in place of RAW only in a stack, which saves a HEIF there.
+            let shown = QuickActions.shownFormat(model)
+            return QuickTileContent(label: "FORMAT", spokenLabel: "Format", value: QuickActions.formatCode(shown),
+                                    spokenValue: shown.title, mark: shown.isHigh ? "HIGH" : nil,
+                                    tone: shown == .heif ? .plain : .set)
 
-    // MARK: - Capture
+        case .raw:
+            let raw = settings.capture.rawFormat
+            let isOn = raw != RawFormat.none
+            // A MANUAL shutter past the hardware limit is shot as a stack, which saves no RAW.
+            let stacked = mode == .manual && model.shutterIsStacked
+            // The photo output leaves Bayer RAW out of zoomed shots, macro's among them. The strip still opens, so
+            // RAW can be turned off.
+            let zoomed = !stacked && isOn && model.rawBlockedByZoom
+            var face = QuickTileContent(label: "RAW", spokenLabel: "RAW", value: raw.title, tone: isOn ? .set : .off)
+            if stacked {
+                face.isEnabled = false
+                face.note = "Not in stacks"
+                face.hint = "Stacked exposures are saved without RAW."
+            } else if zoomed {
+                // Macro keeps the 1x button lit, so "this zoom" would point at a lens that isn't the one running.
+                face.note = model.isMacro ? "Not in macro" : "Not at this zoom"
+                face.hint = model.isMacro
+                    ? "Macro photos are saved without RAW."
+                    : "RAW needs a lens at its own zoom, such as 1\u{00D7}. Zoomed photos are saved without it."
+            }
+            if QuickActions.rawChoices(model.capabilities).count < 2 { face.isEnabled = false }
+            face.spokenValue = [raw.title, face.note].compactMap { $0 }.joined(separator: ", ")
+            return face
 
-    private var formatItem: some View {
-        // The format set, or HEIF in place of RAW only in a stack, which saves a HEIF there.
-        let shown = QuickActions.shownFormat(model)
-        // Stacks save all six formats too; VIDEO doesn't list it (items(in:)).
-        return DrawerMenuItem(model: model, control: .format, title: "Format", value: shown.title,
-                              isActive: shown != .heif) {
-            FormatGlyph(choice: shown)
-        }
-    }
+        case .resolution:
+            let resolution = settings.capture.resolution
+            // 12 MP or 48 MP: a saved 24 MP is taken as 12 MP, and Largest as 48 MP.
+            let shown = resolution.shownAs
+            let sizes = model.capabilities.photoDimensions
+            // Lit away from a fresh install's size, as the shape is on the bar.
+            let isDefault = shown == CameraSettings.default.capture.resolution.shownAs
+            var face = QuickTileContent(label: "SIZE", spokenLabel: "Resolution", value: shown.title,
+                                        tone: isDefault ? .plain : .set)
+            if !QuickActions.resolutionApplies(model), QuickActions.isStacked(model) {
+                face.isEnabled = false
+                face.note = "12 MP in stacks"
+                face.hint = QuickActions.stackedPhotos(mode) + " are 12 MP."
+            } else if let instead = QuickActions.sizeInstead(resolution, sizes: sizes) {
+                // A lens without that size, such as the selfie camera, takes another, and the tile says which.
+                face.value = instead + " here"
+                face.spokenValue = shown.title
+                face.hint = QuickActions.sizeDetail(resolution, sizes: sizes).map { $0 + "." }
+            }
+            return face
 
-    private var resolutionItem: some View {
-        let resolution = model.settings.capture.resolution
-        // 12 MP or 48 MP: a saved 24 MP is taken as 12 MP, and Largest as 48 MP.
-        let shown = resolution.shownAs
-        let applies = QuickActions.resolutionApplies(model)
-        let stacked = QuickActions.isStacked(model)
-        let sizes = model.capabilities.photoDimensions
-        var value = shown.title
-        var hint: String? = nil
-        if !applies && stacked {
-            hint = QuickActions.stackedPhotos(model.settings.mode) + " are 12 MP."
-        } else if applies, let instead = QuickActions.sizeInstead(resolution, sizes: sizes) {
-            // A lens without that size, such as the selfie camera, takes another, and the item says which, as the
-            // Format menu's row does. The glyph keeps the setting, so a tap still visibly steps.
-            value = instead + " here"
-            hint = QuickActions.sizeDetail(resolution, sizes: sizes).map { $0 + "." }
-        }
-        return DrawerButtonItem(model: model, title: "Resolution", value: value, spokenValue: shown.title,
-                                // Lit away from a fresh install's size, as the shape is on the bar.
-                                isActive: shown != CameraSettings.default.capture.resolution.shownAs,
-                                isEnabled: applies, hint: hint) {
-            QuickActions.stepResolution(model)
-        } glyph: {
-            Text(shown.targetMegapixels.map { "\($0)" } ?? shown.title)
-                .font(.system(size: 15 * Theme.labelScale, weight: .bold).monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-        }
-    }
+        case .whiteBalance:
+            var face = QuickTileContent(label: "WB", spokenLabel: "White balance", value: "Auto", tone: .auto)
+            if ControlHolder.of(.whiteBalance, model: model) == .person {
+                let setting = model.effectiveWhiteBalance
+                face.tone = .set
+                if let preset = QuickChoices.whiteBalancePresets.first(where: { QuickChoices.matches($0, setting) }) {
+                    face.value = preset.title
+                } else if let kelvin = setting.kelvinValue {
+                    face.value = Formatting.kelvin(kelvin)
+                    face.spokenValue = String(face.value.dropLast()) + " kelvin"
+                }
+            }
+            return face
 
-    private var rawItem: some View {
-        let raw = model.settings.capture.rawFormat
-        let mode = model.settings.mode
-        let choices = QuickActions.rawChoices(model.capabilities)
-        let applies = mode == .photo || mode == .manual
-        let isOn = raw != RawFormat.none
-        // A MANUAL shutter past the hardware limit is shot as a stack, which saves no RAW.
-        let stacked = mode == .manual && model.shutterIsStacked
-        // The photo output leaves Bayer RAW out of zoomed shots, macro's among them. The menu still opens, so RAW can
-        // be turned off.
-        let zoomed = applies && !stacked && isOn && model.rawBlockedByZoom
-        var value = raw.title
-        var hint: String? = nil
-        if stacked {
-            value = "Not in stacks"
-            hint = "Stacked exposures are saved without RAW."
-        } else if zoomed, model.isMacro {
-            // Macro keeps the 1x button lit, so "this zoom" would point at a lens that isn't the one running.
-            value = "Not in macro"
-            hint = "Macro photos are saved without RAW."
-        } else if zoomed {
-            value = "Not at this zoom"
-            hint = "RAW needs a lens at its own zoom, such as 1\u{00D7}. Zoomed photos are saved without it."
-        }
-        return DrawerMenuItem(model: model, control: .raw, title: "RAW", value: value,
-                              isActive: isOn && !stacked && !zoomed,
-                              isEnabled: applies && !stacked && choices.count > 1,
-                              hint: hint) {
-            Text("RAW")
-                .font(.system(size: 10 * Theme.labelScale, weight: .bold))
-                .lineLimit(1)
-                .minimumScaleFactor(0.6)
-                .padding(.horizontal, 3)
-        }
-    }
+        case .metering:
+            let area = settings.exposure.meteringArea
+            return QuickTileContent(label: "METERING", spokenLabel: "Metering area",
+                                    value: QuickChoices.meteringValue(area), spokenValue: area.title,
+                                    tone: area == .automatic ? .auto : .set)
 
-    // MARK: - Exposure
+        case .processing:
+            let setting = settings.capture.processing
+            let choices = QuickActions.processingChoices(maximum: model.capabilities.maxProcessing)
+            // Manual exposure always captures with Minimal so the camera keeps the chosen shutter and ISO.
+            let forcedMinimal = model.isManualExposure
+            let shown = forcedMinimal ? ProcessingLevel.minimal : setting
+            var face = QuickTileContent(label: "PROCESSING", spokenLabel: "Processing", value: shown.title,
+                                        tone: shown == .balanced ? .plain : .set)
+            if forcedMinimal {
+                face.isEnabled = false
+                face.hint = "Manual exposure always uses Minimal."
+            } else if choices.count < 2 {
+                face.isEnabled = false
+            }
+            return face
 
-    private var processingItem: some View {
-        let setting = model.settings.capture.processing
-        let choices = QuickActions.processingChoices(maximum: model.capabilities.maxProcessing)
-        let mode = model.settings.mode
-        // Manual exposure always captures with Minimal so the camera keeps the chosen shutter and ISO.
-        let forcedMinimal = model.isManualExposure
-        let shown = forcedMinimal ? ProcessingLevel.minimal : setting
-        return DrawerMenuItem(model: model, control: .processing, title: "Processing", value: shown.title,
-                              isActive: shown != .balanced,
-                              isEnabled: (mode == .photo || mode == .manual) && !forcedMinimal && choices.count > 1,
-                              hint: forcedMinimal ? "Manual exposure always uses Minimal." : nil) {
-            Image(systemName: "wand.and.stars")
-        }
-    }
+        case .stability:
+            let stability = settings.night.stability
+            // Tripod is where a night shot starts; Handheld is the person's, and Auto follows the motion sensor.
+            let tone: QuickTone
+            switch stability {
+            case .tripod: tone = .plain
+            case .handheld: tone = .set
+            case .automatic: tone = .auto
+            }
+            return QuickTileContent(label: "STABILITY", spokenLabel: "Tripod or handheld", value: stability.title,
+                                    tone: tone)
 
-    private var silentItem: some View {
-        let isOn = model.settings.capture.silentShutter
-        let mode = model.settings.mode
-        // The system keeps the sound where the law asks for it, so the item only works where the camera allows it.
-        let supported = model.capabilities.shutterSoundSuppressionSupported
-        // Settings calls it Silent shutter. The column has room for the first word; VoiceOver says both.
-        return DrawerButtonItem(model: model, title: "Silent", spokenTitle: "Silent shutter",
-                                value: isOn ? "On" : "Off", isActive: isOn && supported,
-                                isEnabled: supported && (mode == .photo || mode == .manual),
-                                hint: supported ? nil : "This camera always plays the shutter sound.") {
-            QuickActions.toggle(\.capture.silentShutter, model)
-        } glyph: {
-            Image(systemName: isOn ? "speaker.slash.fill" : "speaker.wave.2.fill")
-                // QuickActions.toggle animates the write, so the speaker changes over as iOS's own toggles do.
-                .symbolSwap()
-        }
-    }
+        case .blend:
+            let long = settings.longExposure
+            let isOwn = long.scene == .custom
+            return QuickTileContent(label: "BLEND", spokenLabel: "Blend", value: long.blend.title,
+                                    tone: isOwn ? .set : .plain,
+                                    hint: isOwn ? long.blend.detail : QuickChoices.blendLeavesScene(long.scene))
 
-    private var batterySaverItem: some View {
-        let isOn = model.settings.display.dimDuringLongShots
-        return DrawerButtonItem(model: model, title: "Battery saver", value: isOn ? "On" : "Off", isActive: isOn,
-                                hint: "Darkens the screen during long shots.") {
-            QuickActions.toggle(\.display.dimDuringLongShots, model)
-        } glyph: {
-            // The glyph is the same on and off, so a bounce shows the tap landed.
-            Image(systemName: "battery.75percent")
-                .toggleBounce(isOn)
-        }
-    }
+        case .tracking:
+            let isOn = settings.focusOptions.continuousTracking
+            var face = QuickTileContent(label: "TRACKING", spokenLabel: "Subject tracking",
+                                        value: isOn ? "On" : "Off", tone: isOn ? .set : .off)
+            // Tracking moves autofocus; a lens held where it was set has nothing to follow with.
+            if model.effectiveFocus.lensPosition != nil {
+                face.isEnabled = false
+                face.note = "Manual focus"
+                face.hint = "Tracking follows a subject with autofocus."
+            }
+            return face
 
-    // MARK: - Viewfinder
+        case .setups:
+            let saved = settings.setups.slots.filter { $0 != nil }.count
+            return QuickTileContent(label: "SETUPS", spokenLabel: "Custom setups",
+                                    value: saved == 0 ? "None" : "\(saved) saved", tone: saved == 0 ? .off : .plain)
 
-    private var histogramItem: some View {
-        // Not listed in NIGHT, which shows no histogram (items(in:)).
-        let style = model.settings.display.histogram
-        return DrawerMenuItem(model: model, control: .histogram, title: "Histogram", value: style.title,
-                              isActive: style != .off) {
-            Image(systemName: "chart.bar.fill")
-        }
-    }
+        case .silent:
+            let isOn = settings.capture.silentShutter
+            // The system keeps the sound where the law asks for it, so the tile only works where the camera allows it.
+            let supported = model.capabilities.shutterSoundSuppressionSupported
+            var face = QuickTileContent(label: "SILENT", spokenLabel: "Silent shutter", value: isOn ? "On" : "Off",
+                                        tone: isOn && supported ? .set : .off)
+            if !supported {
+                face.isEnabled = false
+                face.note = "Not on this camera"
+                face.hint = "This camera always plays the shutter sound."
+            }
+            return face
 
-    private var zebraItem: some View {
-        let isOn = model.settings.display.zebras
-        return DrawerButtonItem(model: model, title: "Zebras", value: isOn ? "On" : "Off", isActive: isOn) {
-            QuickActions.toggle(\.display.zebras, model)
-        } glyph: {
-            ZebraGlyph()
-        }
-    }
+        case .batterySaver:
+            let isOn = settings.display.dimDuringLongShots
+            return QuickTileContent(label: "BATTERY SAVER", spokenLabel: "Battery saver", value: isOn ? "On" : "Off",
+                                    tone: isOn ? .set : .off, hint: "Darkens the screen during long shots.")
 
-    private var peakingItem: some View {
-        let peaking = model.settings.display.peaking
-        return DrawerMenuItem(model: model, control: .peaking, title: "Peaking",
-                              value: QuickActions.peakingValue(peaking), isActive: peaking != .off) {
-            Image(systemName: "scope")
-        }
-    }
+        case .histogram:
+            // Not listed in NIGHT, which shows no histogram (items).
+            let style = settings.display.histogram
+            let tone: QuickTone = style == .off
+                ? .off : (style == CameraSettings.default.display.histogram ? .plain : .set)
+            return QuickTileContent(label: "HISTOGRAM", spokenLabel: "Histogram", value: style.title, tone: tone)
 
-    private var falseColorItem: some View {
-        let isOn = model.settings.display.falseColor
-        return DrawerButtonItem(model: model, title: "False color", value: isOn ? "On" : "Off", isActive: isOn) {
-            QuickActions.toggle(\.display.falseColor, model)
-        } glyph: {
-            Image(systemName: "paintpalette")
-                .toggleBounce(isOn)
+        case .zebras:
+            let isOn = settings.display.zebras
+            return QuickTileContent(label: "ZEBRAS", spokenLabel: "Zebras", value: isOn ? "On" : "Off",
+                                    tone: isOn ? .set : .off)
+
+        case .peaking:
+            let peaking = settings.display.peaking
+            let tone: QuickTone = peaking == .off
+                ? .off : (peaking == CameraSettings.default.display.peaking ? .plain : .set)
+            return QuickTileContent(label: "PEAKING", spokenLabel: "Focus peaking",
+                                    value: QuickActions.peakingValue(peaking), spokenValue: peaking.title, tone: tone)
+
+        case .falseColor:
+            let isOn = settings.display.falseColor
+            return QuickTileContent(label: "FALSE COLOR", spokenLabel: "False color", value: isOn ? "On" : "Off",
+                                    tone: isOn ? .set : .off)
         }
     }
 }
 
-// MARK: - Items
+/// Named once, for the tiles to measure their middles in.
+private let quickGridSpace = "quickSettingsGrid"
 
-/// A drawer item that does one thing on tap.
-private struct DrawerButtonItem<Glyph: View>: View {
-    let model: CameraModel
-    let title: String
-    /// What VoiceOver calls the item, where the title under the glyph is a shorter word.
-    var spokenTitle: String? = nil
-    let value: String
-    /// What VoiceOver says for the value, where the glyph above the value line says part of it.
+private enum QuickItem: Hashable {
+    case timer, format, raw, resolution, whiteBalance, metering, processing, stability, blend, tracking
+    case setups, silent, batterySaver, histogram, zebras, peaking, falseColor
+}
+
+// MARK: - Tile
+
+/// How a tile's value reads, in the camera's colours.
+private enum QuickTone: Equatable {
+    /// White: at its default.
+    case plain
+    /// The accent and its glow: on, or set away from the default by hand.
+    case set
+    /// White with the small A: the camera picks it.
+    case auto
+    /// Gray: off.
+    case off
+
+    @MainActor
+    var color: Color {
+        switch self {
+        case .set: return Theme.accent
+        case .off: return Theme.secondaryText
+        case .plain, .auto: return Theme.primaryText
+        }
+    }
+}
+
+/// What a tile shows and what VoiceOver says for it.
+private struct QuickTileContent: Equatable {
+    /// In small capitals over the value.
+    var label: String
+    var spokenLabel: String
+    var value: String
+    /// What VoiceOver says for the value, where the tile writes it short.
     var spokenValue: String? = nil
-    var isActive = false
+    /// A short word in small capitals after the value: HIGH for HEIF High, BKT for a bracket beside the timer.
+    var mark: String? = nil
+    var tone: QuickTone = .plain
+    /// In place of the value, smaller: why the tile does nothing here, or what the setting can't do here.
+    var note: String? = nil
     var isEnabled = true
     var hint: String? = nil
+}
+
+private struct QuickTile: View {
+    let face: QuickTileContent
+    let isOpen: Bool
     let action: () -> Void
-    @ViewBuilder let glyph: () -> Glyph
 
     var body: some View {
         Button(action: action) {
-            DrawerItemLabel(model: model, title: title, value: value, isActive: isActive, glyph: glyph())
+            QuickTileFace(face: face, isOpen: isOpen)
         }
-        .buttonStyle(PressScaleStyle())
-        .disabled(!isEnabled)
-        .opacity(isEnabled ? 1 : Theme.Dim.off)
-        .accessibilityLabel(spokenTitle ?? title)
-        .accessibilityValue(spokenValue ?? value)
-        .accessibilityHint(hint ?? "")
+        .buttonStyle(TilePressStyle())
+        .disabled(!face.isEnabled)
+        .accessibilityLabel(face.spokenLabel)
+        .accessibilityValue(face.spokenValue ?? face.value)
+        .accessibilityHint(face.hint ?? "")
+        .accessibilityAddTraits(isOpen ? .isSelected : [])
     }
 }
 
-/// A drawer item whose tap lists its choices, as the top bar's buttons do: the face every item has, with its menu
-/// laid over it. A tap has nothing else to do, so the face is no button.
-private struct DrawerMenuItem<Glyph: View>: View {
-    let model: CameraModel
-    let control: DrawerMenuLayer.Control
-    let title: String
-    let value: String
-    var isActive = false
-    var isEnabled = true
-    /// Said in place of the hint that the item lists its choices: why it is dimmed, or what it can't do here.
-    var hint: String? = nil
-    @ViewBuilder let glyph: () -> Glyph
-    @State private var press = PressTracker()
+/// The name in small capitals at the top, the value large at the bottom, on the tile's well, which takes the accent's
+/// wash while the tile is on or open. The value rolls to each new one; with Reduce Motion it cross-fades.
+private struct QuickTileFace: View {
+    let face: QuickTileContent
+    let isOpen: Bool
 
     var body: some View {
-        DrawerItemLabel(model: model, title: title, value: value, isActive: isActive, glyph: glyph())
-            // The touch lands on the menu layer, so the press look is set by hand, as PressScaleStyle sets it.
-            .scaleEffect(press.isPressed ? 0.9 : 1)
-            .animation(Theme.snappy, value: press.isPressed)
-            // The menu over the item is what VoiceOver reads and opens.
-            .accessibilityHidden(true)
-            .overlay {
-                DrawerMenuLayer(model: model, control: control, press: press, label: title, value: value,
-                                hint: hint ?? HoldMenuText.choicesHint)
-            }
-            .disabled(!isEnabled)
-            .opacity(isEnabled ? 1 : Theme.Dim.off)
-    }
-}
-
-/// An item's menu, laid over the item. Its own view with inputs that compare equal between redraws, so the panel's
-/// redraws with every settings change leave the system's menu button alone. Where the top bar lists the same choice,
-/// these are its rows, so the two never differ.
-private struct DrawerMenuLayer: View {
-    enum Control {
-        case format, raw, processing, histogram, peaking
-    }
-
-    let model: CameraModel
-    let control: Control
-    let press: PressTracker
-    let label: String
-    let value: String
-    let hint: String
-
-    var body: some View {
-        MenuOnTapLayer(press: press, label: label, value: value, hint: hint) {
-            switch control {
-            case .format: PhotoFormatRows(model: model)
-            case .raw: RawFormatRows(model: model)
-            case .processing: ProcessingRows(model: model)
-            case .histogram: HistogramOptions(model: model)
-            case .peaking: PeakingRows(model: model)
-            }
-        }
-    }
-}
-
-/// The self timer. A tap lists the top bar's Timer menu: the delays, what the timer sheet set, and the way into the
-/// sheet. That menu takes the sheet's binding, which no other item's menu needs, so the timer is an item of its own.
-private struct TimerItem: View {
-    let model: CameraModel
-    @Binding var timerSheetRequested: Bool
-    @State private var press = PressTracker()
-
-    var body: some View {
-        let schedule = model.settings.capture.schedule
-        let value = Self.value(schedule)
-        let isEnabled = QuickActions.timerApplies(model)
-        DrawerItemLabel(model: model, title: "Timer", value: value, isActive: !schedule.isOff,
-                        glyph: Image(systemName: "timer"))
-            // As DrawerMenuItem's face: the touch lands on the menu layer, which VoiceOver reads and opens.
-            .scaleEffect(press.isPressed ? 0.9 : 1)
-            .animation(Theme.snappy, value: press.isPressed)
-            .accessibilityHidden(true)
-            .overlay {
-                TimerMenuLayer(model: model, mode: model.settings.mode, press: press, value: value,
-                               timerSheetRequested: $timerSheetRequested)
-            }
-            .disabled(!isEnabled)
-            .opacity(isEnabled ? 1 : Theme.Dim.off)
-    }
-
-    /// "Off", "3s", "10s ×5", or "5 shots" for an intervalometer with no delay.
-    private static func value(_ schedule: CaptureSchedule) -> String {
-        if schedule.isOff { return "Off" }
-        if schedule.shots == 1 { return Formatting.compactDuration(schedule.delay) }
-        if schedule.delay > 0 {
-            return Formatting.compactDuration(schedule.delay) + " \u{00D7}\(schedule.shots)"
-        }
-        return "\(schedule.shots) shots"
-    }
-}
-
-/// The file type, with HIGH under it for HEIF High and JPEG High.
-private struct FormatGlyph: View {
-    let choice: PhotoFormatChoice
-
-    var body: some View {
+        // Larger labels makes both lines a fifth bigger; the columns still hold them, the value shrinking to fit.
         let scale = Theme.labelScale
-        VStack(spacing: 0) {
-            Text(QuickActions.formatCode(choice))
-                .font(.system(size: 10 * scale, weight: .bold))
-            if choice.isHigh {
-                Text("HIGH")
-                    .font(.system(size: 7 * scale, weight: .bold))
+        let still = AppearanceStore.shared.reduceMotion
+        VStack(alignment: .leading, spacing: 0) {
+            Text(face.label)
+                .font(Theme.microFont)
+                .tracking(0.6)
+                .foregroundStyle(isOpen ? Theme.accent : Theme.secondaryText)
+            Spacer(minLength: 2)
+            if let note = face.note {
+                Text(note)
+                    .font(.system(size: 11 * scale, weight: .semibold))
+                    .foregroundStyle(Theme.secondaryText)
+                    .transition(.opacity)
+            } else {
+                AutoMarked(isAuto: face.tone == .auto, size: 10) {
+                    HStack(alignment: .firstTextBaseline, spacing: 2) {
+                        Text(face.value)
+                            .font(.system(size: 17 * scale, weight: .semibold).monospacedDigit())
+                            .contentTransition(still ? .opacity : .numericText())
+                        if let mark = face.mark {
+                            Text(mark)
+                                .font(.system(size: 8 * scale, weight: .bold))
+                                .tracking(0.4)
+                                .transition(.opacity)
+                        }
+                    }
+                }
+                .foregroundStyle(face.tone.color)
+                // The glow is drawn on a flattened copy of the few glyphs rather than traced round each one.
+                .compositingGroup()
+                .accentGlow(face.tone == .set)
+                .transition(.opacity)
             }
         }
         .lineLimit(1)
-        .minimumScaleFactor(0.6)
-        .padding(.horizontal, 3)
+        .minimumScaleFactor(0.55)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        // Low enough for four rows and the setups' two strips to fit an iPhone SE's open frame with Larger labels.
+        .frame(height: (52 * scale).rounded())
+        .tileSurface(isActive: isOpen || face.tone == .set)
+        .opacity(face.isEnabled ? 1 : Theme.Dim.off)
+        .animation(Theme.snappy, value: face)
+        .animation(Theme.snappy, value: isOpen)
     }
 }
 
-/// The levels up to the most this camera does. A saved level past it stays listed, dimmed, so the menu shows what is
-/// set; photos take the camera's most instead.
-private struct ProcessingRows: View {
+// MARK: - Values
+
+/// The strip a tile opens under the grid. The tiles it shares with the top bar take the bar's values, so the two
+/// always offer the same ones.
+private struct QuickTileValues: View {
     let model: CameraModel
+    let item: QuickItem
+    @Binding var timerSheetRequested: Bool
 
     var body: some View {
+        switch item {
+        case .timer:
+            CameraValueStrip(row: CameraStripChoices.timer(model, showSheet: showTimerSheet), label: "Timer")
+        case .format:
+            CameraValueStrip(row: CameraStripChoices.format(model), label: "Format")
+        case .raw:
+            CameraValueStrip(row: CameraStripChoices.raw(model), label: "RAW")
+        case .histogram:
+            CameraValueStrip(row: CameraStripChoices.histogram(model), label: "Histogram")
+        case .processing:
+            CameraValueStrip(row: QuickChoices.processing(model), label: "Processing")
+        case .whiteBalance:
+            CameraValueStrip(row: QuickChoices.whiteBalance(model), label: "White balance")
+        case .metering:
+            CameraValueStrip(row: QuickChoices.metering(model), label: "Metering area")
+        case .stability:
+            CameraValueStrip(row: QuickChoices.stability(model), label: "Tripod or handheld")
+        case .blend:
+            CameraValueStrip(row: QuickChoices.blend(model), label: "Blend")
+        case .peaking:
+            CameraValueStrip(row: QuickChoices.peaking(model), label: "Focus peaking")
+        case .setups:
+            VStack(spacing: 0) {
+                LabeledCameraStrip(title: "USE", row: QuickChoices.setups(model, saving: false),
+                                   spokenTitle: "Use a setup", takesFocus: true)
+                LabeledCameraStrip(title: "SAVE", row: QuickChoices.setups(model, saving: true),
+                                   spokenTitle: "Save the current setup to")
+            }
+        case .resolution, .silent, .batterySaver, .zebras, .falseColor, .tracking:
+            // A switch or the size changes on the tap itself.
+            EmptyView()
+        }
+    }
+
+    /// The camera screen presents the sheet; the panel stays as it is under it.
+    private func showTimerSheet() {
+        timerSheetRequested = true
+    }
+}
+
+/// The values of the tiles the top bar has no button for, set the way Settings and the chips' menus set them.
+@MainActor
+private enum QuickChoices {
+    /// The levels up to the most this camera does. A saved level past it stays listed, dimmed, so the strip shows
+    /// what is set; photos take the camera's most instead.
+    static func processing(_ model: CameraModel) -> CameraStripRow {
         let setting = model.settings.capture.processing
         let choices = QuickActions.processingChoices(maximum: model.capabilities.maxProcessing)
-        ForEach(ProcessingLevel.allCases.filter { choices.contains($0) || $0 == setting }) { level in
+        let levels = ProcessingLevel.allCases.filter { choices.contains($0) || $0 == setting }
+        let options = levels.map { level -> CameraStripOption in
             let offered = choices.contains(level)
-            // The row ticks.
-            HoldMenuChoice(level.title, detail: offered ? nil : "Not on this camera", isOn: level == setting) {
+            return CameraStripOption(id: level.rawValue, title: level.title,
+                                     hint: offered ? level.detail : "Not on this camera",
+                                     isSelected: level == setting, isEnabled: offered) {
+                Haptics.tick()
                 model.updateSettings { $0.capture.processing = level }
             }
-            .disabled(!offered)
         }
+        return CameraStripRow(options: options, note: setting.detail)
     }
-}
 
-/// Off, Manual focus and Always, as Settings lists them.
-private struct PeakingRows: View {
-    let model: CameraModel
-
-    var body: some View {
+    /// Off, Manual focus and Always, as Settings lists them.
+    static func peaking(_ model: CameraModel) -> CameraStripRow {
         let peaking = model.settings.display.peaking
-        Picker("Focus peaking", selection: Binding(get: { peaking },
-                                                   set: { QuickActions.set(\.display.peaking, to: $0, model) })) {
-            ForEach(PeakingMode.allCases) { choice in
-                Text(choice.title).tag(choice)
+        return CameraStripRow(options: PeakingMode.allCases.map { choice in
+            CameraStripOption(id: choice.rawValue, title: choice.title, isSelected: choice == peaking) {
+                QuickActions.set(\.display.peaking, to: choice, model)
+            }
+        })
+    }
+
+    /// The white balance dial's presets. Candle sits below the 2000 K the camera can lock to, so they leave it out.
+    static let whiteBalancePresets: [WhiteBalancePreset] = [
+        .auto, .daylight, .cloudy, .shade, .tungsten, .fluorescent, .flash,
+    ]
+
+    /// Auto and the presets, a temperature set on MANUAL's dial that none of them is, lit so the strip shows what is
+    /// set, and the gray card, as the dial's own row has it.
+    static func whiteBalance(_ model: CameraModel) -> CameraStripRow {
+        let byHand = ControlHolder.of(.whiteBalance, model: model) == .person
+        let current: WhiteBalanceSetting = byHand ? model.effectiveWhiteBalance : .auto
+        var options = whiteBalancePresets.map { preset in
+            CameraStripOption(id: preset.rawValue, title: preset.title,
+                              symbol: preset == .auto ? nil : preset.symbolName,
+                              isSelected: matches(preset, current)) {
+                Haptics.tick()
+                model.setWhiteBalance(preset == .auto ? .auto : .preset(preset))
             }
         }
-        .pickerStyle(.inline)
+        if !whiteBalancePresets.contains(where: { matches($0, current) }), let kelvin = current.kelvinValue {
+            let label = Formatting.kelvin(kelvin)
+            options.append(CameraStripOption(id: "kelvin", title: label,
+                                             spokenTitle: String(label.dropLast()) + " kelvin",
+                                             hint: "Set on the white balance dial.", isSelected: true) {
+                Haptics.tick()
+            })
+        }
+        // Gray world gains assume a neutral card filling the middle half of the frame, as on the dial's row.
+        let grayCardHint = "Fill the middle of the frame with a gray card or white paper, then tap."
+        options.append(CameraStripOption(id: "gray card", title: "Gray card", symbol: "eyedropper", hint: grayCardHint,
+                                         isEnabled: model.capabilities.supportsCustomWhiteBalance,
+                                         leadsElsewhere: true) {
+            // Sets the temperature, ticks and says so in a toast.
+            model.setWhiteBalanceFromGrayCard()
+        })
+        return CameraStripRow(options: options)
     }
-}
 
-/// The custom setups C1 to C3: a tap lists the slots, to use one or to save the current setup in one.
-private struct SetupsItem: View {
-    let model: CameraModel
-    @State private var press = PressTracker()
-
-    var body: some View {
-        let saved = model.settings.setups.slots.filter { $0 != nil }.count
-        let value = saved == 0 ? "None" : "\(saved) saved"
-        DrawerItemLabel(model: model, title: "Setups", value: value, isActive: false,
-                        glyph: Image(systemName: "slider.horizontal.3"))
-            // The touch lands on the menu layer, so the press look is set by hand, as PressScaleStyle sets it.
-            .scaleEffect(press.isPressed ? 0.9 : 1)
-            .animation(Theme.snappy, value: press.isPressed)
-            // The menu over the item is what VoiceOver reads and opens.
-            .accessibilityHidden(true)
-            .overlay {
-                SetupsMenuLayer(model: model, press: press, value: value)
-            }
-    }
-}
-
-/// The Setups item's menu, laid over the item. Its own view with inputs that compare equal between redraws, so the
-/// panel's redraws with every settings change leave the system's menu button alone.
-private struct SetupsMenuLayer: View {
-    let model: CameraModel
-    let press: PressTracker
-    let value: String
-
-    var body: some View {
-        MenuOnTapLayer(press: press, label: "Custom setups", value: value) {
-            SetupsMenu(model: model)
+    /// A temperature that lands exactly on a preset's counts as that preset, as on the dial's preset row.
+    static func matches(_ preset: WhiteBalancePreset, _ setting: WhiteBalanceSetting) -> Bool {
+        switch setting {
+        case .auto:
+            return preset == .auto
+        case .preset(let chosen):
+            return chosen == preset
+        case .kelvin(let kelvin, let tint):
+            guard let presetKelvin = preset.kelvin else { return false }
+            return abs(kelvin - presetKelvin) < 1 && abs(tint) < 0.5
         }
     }
-}
 
-/// The saved setups to use, then the three slots to save the current setup in. A slot with a name keeps it when the
-/// current setup goes into it, as in Settings, which also renames and clears them.
-private struct SetupsMenu: View {
-    let model: CameraModel
+    /// Auto, Spot and Whole frame, with the metering marks a camera's menu uses.
+    static func metering(_ model: CameraModel) -> CameraStripRow {
+        let area = model.settings.exposure.meteringArea
+        return CameraStripRow(options: MeteringArea.allCases.map { choice in
+            CameraStripOption(id: choice.rawValue, title: choice.title, symbol: meteringSymbol(choice),
+                              isSelected: choice == area) {
+                QuickActions.set(\.exposure.meteringArea, to: choice, model)
+            }
+        }, note: meteringNote(area))
+    }
 
-    var body: some View {
+    /// The tile's short word: "Whole frame" leaves the value no room.
+    static func meteringValue(_ area: MeteringArea) -> String {
+        switch area {
+        case .automatic: return "Auto"
+        case .spot: return "Spot"
+        case .wholeFrame: return "Frame"
+        }
+    }
+
+    private static func meteringSymbol(_ area: MeteringArea) -> String {
+        switch area {
+        case .automatic: return "camera.metering.center.weighted"
+        case .spot: return "camera.metering.spot"
+        case .wholeFrame: return "camera.metering.matrix"
+        }
+    }
+
+    private static func meteringNote(_ area: MeteringArea) -> String {
+        switch area {
+        case .automatic: return "The camera's own area round the point you tap."
+        case .spot: return "A small spot at the point you tap."
+        case .wholeFrame: return "The whole frame, wherever you tap."
+        }
+    }
+
+    /// Tripod, Handheld or Auto, as Settings > Night lists them.
+    static func stability(_ model: CameraModel) -> CameraStripRow {
+        let stability = model.settings.night.stability
+        return CameraStripRow(options: NightStabilityChoice.allCases.map { choice in
+            CameraStripOption(id: choice.rawValue, title: choice.title, isSelected: choice == stability) {
+                QuickActions.set(\.night.stability, to: choice, model)
+            }
+        }, note: stabilityNote(stability))
+    }
+
+    private static func stabilityNote(_ choice: NightStabilityChoice) -> String {
+        switch choice {
+        case .tripod: return "Planned for a tripod."
+        case .handheld: return "Planned for the hand, with shorter frames."
+        case .automatic: return "Follows the motion sensor."
+        }
+    }
+
+    /// Real, Blur and Trails. A scene comes with its own, so another one makes it Manual night, as in Settings.
+    static func blend(_ model: CameraModel) -> CameraStripRow {
+        let long = model.settings.longExposure
+        let note = long.scene == .custom ? long.blend.detail : blendLeavesScene(long.scene)
+        return CameraStripRow(options: StackBlend.allCases.map { blend in
+            CameraStripOption(id: blend.rawValue, title: blend.title, hint: blend.detail,
+                              isSelected: blend == long.blend) {
+                Haptics.tick()
+                model.setLongExposureBlend(blend)
+            }
+        }, note: note)
+    }
+
+    static func blendLeavesScene(_ scene: LongExposureScene) -> String {
+        "Changing the blend turns \(NightText.title(scene)) into \(NightText.manualNightTitle)."
+    }
+
+    /// C1 to C3, to use one or to save the current setup in one. A slot with a name keeps it when the current setup
+    /// goes into it, as in Settings, which also renames and clears them.
+    static func setups(_ model: CameraModel, saving: Bool) -> CameraStripRow {
         let setups = model.settings.setups
-        Section("Use a setup") {
-            ForEach(0..<CameraSetups.count, id: \.self) { slot in
-                let setup = setups[slot]
-                // The model closes the panel and names the setup in a toast, or says why it has to wait.
-                Button {
-                    model.recallSetup(slot: slot)
-                } label: {
-                    Text(Self.title(slot: slot, setup: setup))
-                    Text(setup?.summary ?? "Empty")
-                }
-                .disabled(setup == nil)
-            }
-        }
-        Section("Save the current setup to") {
-            ForEach(0..<CameraSetups.count, id: \.self) { slot in
-                let setup = setups[slot]
-                Button {
+        return CameraStripRow(options: (0..<CameraSetups.count).map { slot -> CameraStripOption in
+            let setup = setups[slot]
+            let code = "C\(slot + 1)"
+            let name = setup?.name ?? ""
+            if saving {
+                return CameraStripOption(id: "save \(slot)", title: code,
+                                         caption: setup == nil ? "Empty" : (name.isEmpty ? "Replace" : name),
+                                         spokenTitle: "Save to " + code,
+                                         hint: setup == nil ? nil : "Replaces this setup.") {
                     // Without a name the slot keeps its own, and the model's toast says where it went.
                     model.saveSetup(slot: slot)
                     Haptics.tap()
-                } label: {
-                    Text(Self.title(slot: slot, setup: setup))
-                    Text(setup == nil ? "Empty" : "Replaces this setup")
                 }
             }
-        }
-    }
-
-    /// "C1 · Milky Way", or "C1" while it has no name, as Settings writes it.
-    private static func title(slot: Int, setup: CameraSetup?) -> String {
-        let code = "C\(slot + 1)"
-        guard let name = setup?.name, !name.isEmpty else { return code }
-        return "\(code) \u{00B7} \(name)"
-    }
-}
-
-private struct DrawerItemLabel<Glyph: View>: View {
-    let model: CameraModel
-    let title: String
-    let value: String
-    let isActive: Bool
-    let glyph: Glyph
-    @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
-
-    private var reduceMotion: Bool { systemReduceMotion || AppearanceStore.shared.reduceMotion }
-
-    var body: some View {
-        // Larger labels makes the glyphs and both lines a fifth bigger; the columns still hold them.
-        let scale = Theme.labelScale
-        VStack(spacing: 5) {
-            Upright(model: model) { glyph }
-                .font(.system(size: 16 * scale, weight: .medium))
-                .foregroundStyle(isActive ? Theme.accent : Theme.primaryText)
-                .frame(width: 44, height: 44)
-                // Filled circles instead of glass: a dozen glass shapes on a glass panel would cost frames.
-                .background(isActive ? Theme.accent.opacity(0.2) : Theme.raisedFill, in: Circle())
-            VStack(spacing: 1) {
-                Text(title)
-                    .font(Theme.microFont.weight(.medium))
-                    .foregroundStyle(Theme.secondaryText)
-                Text(value)
-                    .font(.system(size: 11 * scale, weight: .semibold).monospacedDigit())
-                    .foregroundStyle(isActive ? Theme.accent : Theme.primaryText)
-                    // Rolls to the new value as the chips do; with Reduce Motion it only cross-fades.
-                    .contentTransition(reduceMotion ? .opacity : .numericText())
+            return CameraStripOption(id: "use \(slot)", title: code,
+                                     caption: setup == nil ? "Empty" : (name.isEmpty ? "Saved" : name),
+                                     hint: setup?.summary, isEnabled: setup != nil) {
+                // The model closes the panel and names the setup in a toast, or says why it has to wait.
+                model.recallSetup(slot: slot)
             }
-            .lineLimit(1)
-            .minimumScaleFactor(0.7)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 2)
-        .contentShape(Rectangle())
-        .animation(Theme.snappy, value: value)
-        .animation(Theme.snappy, value: isActive)
-    }
-}
-
-/// Rotates its content with the phone. Motion is read here so attitude updates redraw single glyphs.
-private struct Upright<Content: View>: View {
-    let model: CameraModel
-    // Built once in init: a stored closure never compares equal, so SwiftUI could never skip this view.
-    let content: Content
-
-    init(model: CameraModel, @ViewBuilder content: () -> Content) {
-        self.model = model
-        self.content = content()
-    }
-
-    var body: some View {
-        content.uprightRotation(model.motion.iconRotationDegrees)
+        })
     }
 }

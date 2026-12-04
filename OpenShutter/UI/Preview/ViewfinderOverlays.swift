@@ -273,11 +273,12 @@ private struct LevelIndicator: View {
     }
 
     /// Something is being set or a shot runs, and the level would cross it: a dial's header and ruler (they reach the
-    /// frame's middle in NIGHT and at 16:9), the quick settings panel, the zoom wheel, the exposure sun's drag, the
-    /// Camera Control's overlay and the focus magnifier; a countdown, or a stack, an intervalometer or a bracket with
-    /// its status and Stop. A camera that isn't running has nothing to level, and its card sits there instead.
+    /// frame's middle in NIGHT and at 16:9), the quick settings panel or a top bar strip, the zoom wheel, the exposure
+    /// sun's drag, the Camera Control's overlay and the focus magnifier; a countdown, or a stack, an intervalometer or
+    /// a bracket with its status and Stop. A camera that isn't running has nothing to level, and its card sits there
+    /// instead.
     static func stepsAside(_ model: CameraModel, interaction: ViewfinderInteraction, wheel: ZoomWheelModel) -> Bool {
-        if model.activeDial != nil || model.isDrawerOpen || wheel.isOpen || interaction.sliderAnchor != nil
+        if model.activeDial != nil || CameraPanels.coverTop(model) || wheel.isOpen || interaction.sliderAnchor != nil
             || model.controlsFullscreen || model.isMagnified {
             return true
         }
@@ -590,8 +591,9 @@ private struct StatusBadges: View {
         } ?? false
         let showsLock = (lock.focus || lock.exposure) && !reticleShowsLock
         let magnified = model.isMagnified
-        // The quick settings panel covers the top of the frame. Badges under its glass would only smear behind it.
-        let underPanel = model.isDrawerOpen
+        // The quick settings panel or a top bar strip covers the top of the frame. Badges under its glass would only
+        // smear behind it.
+        let underPanel = CameraPanels.coverTop(model)
         VStack(alignment: .trailing, spacing: 0) {
             if magnified {
                 // First: while the frame is enlarged, nothing else on it reads as it would.

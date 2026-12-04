@@ -1,9 +1,10 @@
 import SwiftUI
 import CameraCore
 
-// The top bar's buttons, all but the gear, their menus, and what the quick settings panel shares with them. The
-// bar redraws with every settings write, 120 a second while a dial turns, so each button is its own small view that
-// reads only what it shows, and each menu sits in a layer of its own whose inputs compare equal between redraws.
+// The top bar's buttons, all but the gear, the strips of values their taps open, and what the quick settings panel
+// shares with them. The bar redraws with every settings write, 120 a second while a dial turns, so each button is its
+// own small view that reads only what it shows. A strip is built only while it is open, and opening one closes the
+// dial, so no strip is ever rebuilt at a dial's rate.
 
 // MARK: - Buttons
 
@@ -13,8 +14,6 @@ struct TopBarItemButton: View {
     let model: CameraModel
     let item: TopBarItem
     let mode: CaptureMode
-    /// The Timer menu's last rows open the timer sheet, which the camera screen presents.
-    @Binding var timerSheetRequested: Bool
 
     var body: some View {
         switch item {
@@ -28,7 +27,7 @@ struct TopBarItemButton: View {
         case .livePhoto:
             BarLivePhoto(model: model)
         case .timer:
-            BarTimer(model: model, mode: mode, timerSheetRequested: $timerSheetRequested)
+            BarTimer(model: model, mode: mode)
         case .aspect:
             BarAspect(model: model)
         case .format:
@@ -69,52 +68,31 @@ struct TopBarItemButton: View {
 
 // MARK: - Flash and flashlight
 
+/// A tap opens Off, Auto and On under the bar.
 private struct BarFlash: View {
     let model: CameraModel
     let mode: CaptureMode
-    @State private var press = PressTracker()
 
     var body: some View {
         let flash = model.settings.capture.flash
         // A MANUAL shutter past the hardware limit is shot as a stack, which never fires the flash. The button dims
         // in its slot for as long as the shutter dial is past the limit.
         let stacked = mode == .manual && model.shutterIsStacked
-        Upright(model: model) {
-            Image(systemName: flash.symbolName)
-                // The pick animates, so the glyph changes over as iOS's own toggles do.
-                .symbolSwap()
-        }
-        .modifier(BarGlyphLook(isActive: flash == .on && !stacked, isPressed: press.isPressed))
-        // The menu over the glyph is what VoiceOver reads and opens.
-        .accessibilityHidden(true)
-        .overlay {
-            ItemMenuLayer(model: model, control: .flash, press: press, label: "Flash", value: flash.title,
-                          hint: stacked ? "Stacked exposures don't use the flash." : HoldMenuText.choicesHint)
-        }
-        .disabled(stacked)
-        .opacity(stacked ? Theme.Dim.off : 1)
-    }
-}
-
-/// Off, Auto, On, the Camera app's order.
-private struct FlashOptions: View {
-    let model: CameraModel
-
-    var body: some View {
-        let flash = model.settings.capture.flash
-        Picker("Flash", selection: Binding(get: { flash }, set: { choose($0) })) {
-            ForEach(FlashSetting.allCases) { setting in
-                Label(setting.title, systemImage: setting.symbolName).tag(setting)
+        let isOpen = CameraPanels.shared.strip == .flash
+        Button {
+            CameraPanels.shared.toggle(.flash, model: model)
+        } label: {
+            Upright(model: model) {
+                Image(systemName: flash.symbolName)
+                    // The pick animates, so the glyph changes over as iOS's own toggles do.
+                    .symbolSwap()
             }
         }
-        .pickerStyle(.inline)
-    }
-
-    private func choose(_ flash: FlashSetting) {
-        Haptics.tick()
-        withAnimation(Theme.snappy) {
-            model.updateSettings { $0.capture.flash = flash }
-        }
+        .buttonStyle(BarCircleStyle(isActive: (flash == .on && !stacked) || isOpen))
+        .disabled(stacked)
+        .opacity(stacked ? Theme.Dim.off : 1)
+        .barStripAccessibility(label: "Flash", value: flash.title, isOpen: isOpen,
+                               hint: stacked ? "Stacked exposures don't use the flash." : nil)
     }
 }
 
@@ -153,6 +131,8 @@ private struct BarTorch: View {
     }
 
     static func toggle(_ model: CameraModel) {
+        // A tap on another of the bar's buttons is a tap outside an open strip.
+        CameraPanels.shared.close()
         // setTorch plays its own click. Animated, so the glyph changes over rather than cuts.
         withAnimation(Theme.snappy) {
             model.setTorch(!model.torchOn)
@@ -254,6 +234,7 @@ private struct BarLivePhoto: View {
         let blocked = !capture.allowsLivePhoto
         let isOn = capture.livePhoto && !blocked
         Button {
+            CameraPanels.shared.close()
             Haptics.tap()
             withAnimation(Theme.snappy) {
                 model.updateSettings { $0.capture.livePhoto.toggle() }
@@ -276,88 +257,31 @@ private struct BarLivePhoto: View {
 
 // MARK: - Timer
 
-/// The self timer: a tap lists the delays and the way into the timer sheet, where the intervalometer and brackets
-/// are. It also shows an intervalometer or a bracket that is set, so the bar says what the next press starts.
+/// The self timer: a tap opens the delays under the bar, with the way into the timer sheet, where the intervalometer
+/// and brackets are. It also shows an intervalometer or a bracket that is set, so the bar says what the next press
+/// starts.
 private struct BarTimer: View {
     let model: CameraModel
     let mode: CaptureMode
-    @Binding var timerSheetRequested: Bool
-    @State private var press = PressTracker()
 
     var body: some View {
         let preview = SchedulePreview(model: model, mode: mode)
-        Upright(model: model) {
-            if preview.isEmpty {
-                Image(systemName: "timer")
-            } else {
-                ScheduleFace(preview: preview)
-            }
-        }
-        .modifier(BarGlyphLook(isActive: !preview.isEmpty, isPressed: press.isPressed))
-        .accessibilityHidden(true)
-        .overlay {
-            TimerMenuLayer(model: model, mode: mode, press: press, value: preview.spokenValue,
-                           timerSheetRequested: $timerSheetRequested)
-        }
-    }
-}
-
-/// The Timer button's menu, laid over the button, and over the quick settings panel's Timer item, so the two list the
-/// same rows. Its own view with inputs that compare equal between redraws, so the redraws of the control under it
-/// leave the system's menu button alone. It hands the sheet's binding on to the menu's rows.
-struct TimerMenuLayer: View {
-    let model: CameraModel
-    let mode: CaptureMode
-    let press: PressTracker
-    let value: String
-    @Binding var timerSheetRequested: Bool
-
-    var body: some View {
-        MenuOnTapLayer(press: press, label: TopBarItem.timer.title, value: value) {
-            TimerOptions(model: model, mode: mode, timerSheetRequested: $timerSheetRequested)
-        }
-    }
-}
-
-/// The self timer's delays, then what the timer sheet set that none of them is, checked, and the way into the sheet.
-/// A checked row opens the sheet too, as that is where its values are changed.
-private struct TimerOptions: View {
-    let model: CameraModel
-    let mode: CaptureMode
-    @Binding var timerSheetRequested: Bool
-
-    var body: some View {
-        let schedule = model.settings.capture.schedule
-        let delays = CaptureSchedule.delayPresets
-        // A burst, an intervalometer or a delay set in the sheet is none of the plain delays.
-        let preset = schedule.shots == 1 ? delays.first(where: { abs($0 - schedule.delay) < 0.01 }) : nil
-        let bracket = SchedulePreview(model: model, mode: mode).bracket
-        Section {
-            ForEach(delays, id: \.self) { delay in
-                // Worded like the other menus ("3 s"); the bar itself keeps the compact "3s". The row ticks.
-                HoldMenuChoice(QuickActions.delayTitle(delay), isOn: preset == delay) {
-                    model.updateSettings { $0.capture.schedule = CaptureSchedule(delay: delay) }
+        let isOpen = CameraPanels.shared.strip == .timer
+        Button {
+            CameraPanels.shared.toggle(.timer, model: model)
+        } label: {
+            Upright(model: model) {
+                if preview.isEmpty {
+                    Image(systemName: "timer")
+                } else {
+                    ScheduleFace(preview: preview)
                 }
             }
         }
-        Section {
-            if preset == nil {
-                // "7 s" like the rows above, or "10s · 5 shots" for a burst or an intervalometer.
-                HoldMenuChoice(schedule.shots == 1 ? QuickActions.delayTitle(schedule.delay) : schedule.summary,
-                               isOn: true, action: showSheet)
-            }
-            if let bracket {
-                HoldMenuChoice("Bracket", detail: bracket.summary, isOn: true, action: showSheet)
-            }
-            Button(action: showSheet) {
-                Label("Custom\u{2026}", systemImage: "slider.horizontal.3")
-            }
-        }
-    }
-
-    /// The camera screen presents the sheet; the quick settings panel stays as it is.
-    private func showSheet() {
-        timerSheetRequested = true
+        .buttonStyle(BarCircleStyle(isActive: !preview.isEmpty || isOpen))
+        // A new delay rolls in, as a chip's value does.
+        .animation(Theme.snappy, value: preview.spokenValue)
+        .barStripAccessibility(label: TopBarItem.timer.title, value: preview.spokenValue, isOpen: isOpen)
     }
 }
 
@@ -398,7 +322,7 @@ private struct SchedulePreview {
         return parts.isEmpty ? "Off" : parts.joined(separator: ", ")
     }
 
-    /// "3s" for a timer, "×20" for a burst or an intervalometer. The menus and the timer sheet show the rest.
+    /// "3s" for a timer, "×20" for a burst or an intervalometer. The strip and the timer sheet show the rest.
     static func label(_ schedule: CaptureSchedule) -> String {
         if schedule.shots > 1 {
             return "\u{00D7}\(schedule.shots)"
@@ -447,6 +371,7 @@ private struct ScheduleFace: View {
                         .font(.system(size: 11, weight: .regular))
                     Text(text)
                         .font(.system(size: 10 * scale, weight: .medium).monospacedDigit())
+                        .contentTransition(.numericText())
                 }
             }
         }
@@ -461,6 +386,7 @@ private struct ScheduleFace: View {
                 .font(.system(size: 8, weight: .medium))
             Text(text)
                 .font(.system(size: 9.5 * scale, weight: .medium).monospacedDigit())
+                .contentTransition(.numericText())
         }
     }
 }
@@ -469,69 +395,44 @@ private struct ScheduleFace: View {
 
 private struct BarAspect: View {
     let model: CameraModel
-    @State private var press = PressTracker()
 
     var body: some View {
         let aspect = model.settings.capture.aspect
-        Upright(model: model) {
-            ItemText(aspect.label)
-        }
-        .modifier(BarGlyphLook(isActive: QuickActions.aspectIsActive(aspect), isPressed: press.isPressed))
-        .accessibilityHidden(true)
-        .overlay {
-            ItemMenuLayer(model: model, control: .aspect, press: press,
-                          label: TopBarItem.aspect.title, value: aspect.label)
-        }
-    }
-}
-
-/// Every shape, a ratio entered in Settings as a row of its own, and the way to enter one: Custom ratio, in the
-/// Camera section at the top of Settings.
-private struct AspectOptions: View {
-    let model: CameraModel
-
-    var body: some View {
-        let presets = AspectRatio.presets
-        let aspect = model.settings.capture.aspect
-        let isPreset = presets.contains(where: { $0.matches(aspect) })
-        Picker("Aspect ratio", selection: Binding(get: { QuickActions.aspectSelection(aspect, among: presets) },
-                                                  set: { QuickActions.setAspect($0, model) })) {
-            ForEach(presets) { preset in
-                Text(preset.label).tag(preset)
-            }
-            if !isPreset {
-                Text(aspect.label).tag(aspect)
-            }
-        }
-        .pickerStyle(.inline)
+        let isOpen = CameraPanels.shared.strip == .aspect
         Button {
-            // Settings holds the side fields; the bar shows the new ratio once it closes.
-            model.isSettingsPresented = true
+            CameraPanels.shared.toggle(.aspect, model: model)
         } label: {
-            Label("Custom\u{2026}", systemImage: "slider.horizontal.3")
+            Upright(model: model) {
+                ItemText(aspect.label)
+            }
         }
+        .buttonStyle(BarCircleStyle(isActive: QuickActions.aspectIsActive(aspect) || isOpen))
+        // The new ratio rolls in, as a chip's value does.
+        .animation(Theme.snappy, value: aspect.label)
+        .barStripAccessibility(label: TopBarItem.aspect.title, value: aspect.label, isOpen: isOpen)
     }
 }
 
 // MARK: - Format
 
-/// The photo file in one menu: the format, the RAW file beside it and the size. The face names the file type, with
+/// The photo file in one strip: the format, the RAW file beside it and the size. The face names the file type, with
 /// HIGH under HEIF High and JPEG High, or the RAW file that goes with it here.
 private struct BarFormat: View {
     let model: CameraModel
-    @State private var press = PressTracker()
 
     var body: some View {
         let shown = FormatShown(model: model)
-        Upright(model: model) {
-            FormatFace(type: QuickActions.formatCode(shown.format), detail: shown.faceDetail)
+        let isOpen = CameraPanels.shared.strip == .format
+        Button {
+            CameraPanels.shared.toggle(.format, model: model)
+        } label: {
+            Upright(model: model) {
+                FormatFace(type: QuickActions.formatCode(shown.format), detail: shown.faceDetail)
+            }
         }
-        .modifier(BarGlyphLook(isActive: shown.isActive, isPressed: press.isPressed))
-        .accessibilityHidden(true)
-        .overlay {
-            ItemMenuLayer(model: model, control: .format, press: press,
-                          label: TopBarItem.format.title, value: shown.spokenValue)
-        }
+        .buttonStyle(BarCircleStyle(isActive: shown.isActive || isOpen))
+        .animation(Theme.snappy, value: shown.spokenValue)
+        .barStripAccessibility(label: TopBarItem.format.title, value: shown.spokenValue, isOpen: isOpen)
     }
 }
 
@@ -599,9 +500,11 @@ private struct FormatFace: View {
         VStack(spacing: 0) {
             Text(type)
                 .font(Theme.chipFont.weight(.medium))
+                .contentTransition(.numericText())
             if let detail {
                 Text(detail)
                     .font(.system(size: 8 * scale, weight: .medium))
+                    .transition(.opacity)
             }
         }
         .lineLimit(1)
@@ -610,157 +513,26 @@ private struct FormatFace: View {
     }
 }
 
-/// The Format button's menu: the file, the RAW file beside it, and the size. A stack is made from video frames, so
-/// in NIGHT and with a stacked MANUAL shutter the RAW and size rows dim and say why.
-private struct FormatOptions: View {
-    let model: CameraModel
-
-    var body: some View {
-        Section("Format") {
-            PhotoFormatRows(model: model)
-        }
-        Section("RAW") {
-            RawFormatRows(model: model)
-        }
-        Section("Resolution") {
-            PhotoResolutionRows(model: model)
-        }
-    }
-}
-
-/// The format rows, for the Format menu and the quick settings panel's Format item: HEIF, HEIF High, JPEG, JPEG High,
-/// PNG, TIFF, and RAW only while a RAW file is on. A stack saves HEIF in place of RAW only, so there RAW only is
-/// listed only while it is set, dimmed, saying so.
-struct PhotoFormatRows: View {
-    let model: CameraModel
-
-    var body: some View {
-        let current = PhotoFormatChoice(model.settings.capture)
-        let choices = QuickActions.formatChoices(model)
-        // The setting stays listed where this mode or this camera doesn't offer it, so the menu shows what is set.
-        let rows = PhotoFormatChoice.allCases.filter { choices.contains($0) || $0 == current }
-        ForEach(rows) { choice in
-            let offered = choices.contains(choice)
-            // The row ticks.
-            HoldMenuChoice(choice.title, detail: offered ? nil : Self.reason(choice, model: model),
-                           isOn: choice == current) {
-                model.setPhotoFormat(choice)
-            }
-            .disabled(!offered)
-        }
-    }
-
-    /// Why a format that is set isn't offered here.
-    private static func reason(_ choice: PhotoFormatChoice, model: CameraModel) -> String? {
-        guard choice == .rawOnly, QuickActions.isStacked(model) else { return nil }
-        return QuickActions.stackedPhotos(model.settings.mode) + " are saved as HEIF."
-    }
-}
-
-/// Off, RAW and ProRAW, for the Format menu and the quick settings panel's RAW item. A kind this camera lacks dims,
-/// and in a stack the whole list does, as a stack saves no RAW.
-struct RawFormatRows: View {
-    let model: CameraModel
-
-    var body: some View {
-        let raw = model.settings.capture.rawFormat
-        let stacked = QuickActions.isStacked(model)
-        ForEach(RawFormat.allCases) { choice in
-            HoldMenuChoice(choice.title, detail: Self.detail(choice, stacked: stacked, model: model),
-                           isOn: choice == raw) {
-                model.setRawFormat(choice)
-            }
-            .disabled(stacked || !Self.isSupported(choice, model.capabilities))
-        }
-    }
-
-    private static func isSupported(_ raw: RawFormat, _ capabilities: CameraCapabilities) -> Bool {
-        switch raw {
-        case RawFormat.none: return true
-        case .bayer: return capabilities.rawSupported
-        case .proRAW: return capabilities.proRAWSupported
-        }
-    }
-
-    private static func detail(_ raw: RawFormat, stacked: Bool, model: CameraModel) -> String? {
-        guard raw != RawFormat.none else { return nil }
-        if stacked {
-            // Said once, under the first of the two.
-            return raw == .bayer ? QuickActions.stackedPhotos(model.settings.mode) + " have no RAW." : nil
-        }
-        if !isSupported(raw, model.capabilities) { return "Not on this camera" }
-        // Tested on the zoom itself: rawBlockedByZoom reads the stored setting, so it only holds once RAW is on, and
-        // the row has to warn before it is picked. The backends leave RAW out past a thousandth off 1.
-        if raw == .bayer, abs(model.settings.zoom - 1) > 0.001 {
-            // Macro keeps the 1x button lit, so "this zoom" would point at a lens that isn't the one running.
-            return model.isMacro ? "Not in macro" : "Not at this zoom"
-        }
-        // The names say enough; a detail is there only to say why a row is dimmed.
-        return nil
-    }
-}
-
-/// 12 MP and 48 MP. 48 MP is the biggest size the lens gives, up to 48 MP, so a row whose size this lens doesn't have
-/// says what it takes. A stack is made from video frames at 12 MP, so the rows dim there.
-private struct PhotoResolutionRows: View {
-    let model: CameraModel
-
-    var body: some View {
-        let shown = model.settings.capture.resolution.shownAs
-        let stacked = QuickActions.isStacked(model)
-        let mode = model.settings.mode
-        let sizes = model.capabilities.photoDimensions
-        ForEach(PhotoResolution.offered) { resolution in
-            let detail = stacked
-                ? Self.stackDetail(resolution, mode: mode) : QuickActions.sizeDetail(resolution, sizes: sizes)
-            HoldMenuChoice(resolution.title, detail: detail, isOn: resolution == shown) {
-                model.setPhotoResolution(resolution)
-            }
-            .disabled(stacked)
-        }
-    }
-
-    private static func stackDetail(_ resolution: PhotoResolution, mode: CaptureMode) -> String? {
-        resolution == .mp48 ? QuickActions.stackedPhotos(mode) + " are 12 MP." : nil
-    }
-}
-
 // MARK: - Histogram
 
 private struct BarHistogram: View {
     let model: CameraModel
-    @State private var press = PressTracker()
 
     var body: some View {
         let style = model.settings.display.histogram
-        Upright(model: model) {
-            // Outlined bars at a light weight: the filled chart was the heaviest glyph on the bar.
-            Image(systemName: "chart.bar")
-                .fontWeight(.light)
-                .marksOn(style != .off)
-        }
-        .modifier(BarGlyphLook(isActive: style != .off, isPressed: press.isPressed))
-        .accessibilityHidden(true)
-        .overlay {
-            ItemMenuLayer(model: model, control: .histogram, press: press,
-                          label: TopBarItem.histogram.title, value: style.title)
-        }
-    }
-}
-
-/// The histogram's styles, for the Histogram menu and the quick settings panel's Histogram item.
-struct HistogramOptions: View {
-    let model: CameraModel
-
-    var body: some View {
-        let style = model.settings.display.histogram
-        Picker("Histogram", selection: Binding(get: { style },
-                                               set: { QuickActions.set(\.display.histogram, to: $0, model) })) {
-            ForEach(HistogramStyle.allCases) { option in
-                Text(option.title).tag(option)
+        let isOpen = CameraPanels.shared.strip == .histogram
+        Button {
+            CameraPanels.shared.toggle(.histogram, model: model)
+        } label: {
+            Upright(model: model) {
+                // Outlined bars at a light weight: the filled chart was the heaviest glyph on the bar.
+                Image(systemName: "chart.bar")
+                    .fontWeight(.light)
+                    .marksOn(style != .off)
             }
         }
-        .pickerStyle(.inline)
+        .buttonStyle(BarCircleStyle(isActive: style != .off || isOpen))
+        .barStripAccessibility(label: TopBarItem.histogram.title, value: style.title, isOpen: isOpen)
     }
 }
 
@@ -775,6 +547,7 @@ private struct BarSteadySign: View {
     var body: some View {
         let isOn = model.settings.display.showSteadySign
         Button {
+            CameraPanels.shared.close()
             // No toast: the sign coming or going over the picture says it.
             QuickActions.toggle(\.display.showSteadySign, model)
         } label: {
@@ -804,6 +577,7 @@ private struct BarExposureLock: View {
     var body: some View {
         let locked = model.aeLocked && QuickActions.aeLockApplies(model)
         Button {
+            CameraPanels.shared.close()
             Haptics.tap()
             withAnimation(Theme.snappy) {
                 model.toggleAELock()
@@ -822,31 +596,273 @@ private struct BarExposureLock: View {
     }
 }
 
-// MARK: - Menus
+// MARK: - Strips
 
-/// A button's menu, laid over the button. Its own view with inputs that compare equal between redraws, so the
-/// button's redraws with every settings change leave the system's menu button alone.
-private struct ItemMenuLayer: View {
-    enum Control {
-        case flash, aspect, format, histogram
-    }
-
+/// The open strip under the top bar: its button's values on glass, grown out of the button. The camera screen hangs
+/// it under the bar, where the quick settings panel hangs.
+struct BarStripPanel: View {
     let model: CameraModel
-    let control: Control
-    let press: PressTracker
-    let label: String
-    let value: String
-    var hint: String = HoldMenuText.choicesHint
+    let kind: BarStripKind
+    /// The timer strip's Custom… opens the timer sheet, which the camera screen presents.
+    @Binding var timerSheetRequested: Bool
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
 
     var body: some View {
-        MenuOnTapLayer(press: press, label: label, value: value, hint: hint) {
-            switch control {
-            case .flash: FlashOptions(model: model)
-            case .aspect: AspectOptions(model: model)
-            case .format: FormatOptions(model: model)
-            case .histogram: HistogramOptions(model: model)
+        content
+            .padding(.horizontal, 4)
+            .frame(maxWidth: .infinity)
+            .cameraGlass(in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            .padding(.horizontal, 8)
+            .closesPanel(named: kind.title) {
+                CameraPanels.shared.close()
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        // VoiceOver keeps a strip open after a pick: one that went by itself would take the focus with it.
+        let pick: (() -> Void)? = kind.closesOnPick && !voiceOver ? closeAfterPick : nil
+        switch kind {
+        case .flash:
+            CameraValueStrip(row: CameraStripChoices.flash(model), label: kind.title, onPick: pick)
+        case .aspect:
+            CameraValueStrip(row: CameraStripChoices.aspect(model), label: kind.title, onPick: pick)
+        case .timer:
+            CameraValueStrip(row: CameraStripChoices.timer(model, showSheet: showTimerSheet), label: kind.title,
+                             onPick: pick)
+        case .histogram:
+            CameraValueStrip(row: CameraStripChoices.histogram(model), label: kind.title, onPick: pick)
+        case .format:
+            VStack(spacing: 0) {
+                LabeledCameraStrip(title: "FORMAT", row: CameraStripChoices.format(model), spokenTitle: "Format",
+                                   takesFocus: true)
+                LabeledCameraStrip(title: "RAW", row: CameraStripChoices.raw(model))
+                LabeledCameraStrip(title: "SIZE", row: CameraStripChoices.resolution(model), spokenTitle: "Resolution")
+            }
+            .padding(.vertical, 2)
+        case .videoResolution:
+            CameraValueStrip(row: VideoStripChoices.resolution(model), label: kind.title, onPick: pick)
+        case .videoFrameRate:
+            CameraValueStrip(row: VideoStripChoices.frameRate(model), label: kind.title, onPick: pick)
+        }
+    }
+
+    /// Long enough after the pick for the light to be seen moving to it.
+    private func closeAfterPick() {
+        let picked = self.kind
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(280))
+            CameraPanels.shared.close(picked)
+        }
+    }
+
+    /// The camera screen presents the sheet. The strip goes, as it was the way there.
+    private func showTimerSheet() {
+        timerSheetRequested = true
+        CameraPanels.shared.close()
+    }
+}
+
+/// The values of the strips the top bar and the quick settings share, so a button on the bar and its tile in the
+/// panel always offer the same values in the same order, and set them the way the menus they replace did.
+@MainActor
+enum CameraStripChoices {
+    /// Off, Auto, On, the Camera app's order.
+    static func flash(_ model: CameraModel) -> CameraStripRow {
+        let flash = model.settings.capture.flash
+        return CameraStripRow(options: FlashSetting.allCases.map { setting in
+            CameraStripOption(id: setting.rawValue, title: setting.title, symbol: setting.symbolName,
+                              isSelected: setting == flash) {
+                Haptics.tick()
+                // Animated, so the bar's glyph changes over as iOS's own toggles do.
+                withAnimation(Theme.snappy) {
+                    model.updateSettings { $0.capture.flash = setting }
+                }
+            }
+        })
+    }
+
+    /// Every shape, a ratio entered in Settings as a value of its own, and the way to enter one: Custom ratio, in
+    /// the Camera section at the top of Settings.
+    static func aspect(_ model: CameraModel) -> CameraStripRow {
+        let presets = AspectRatio.presets
+        let aspect = model.settings.capture.aspect
+        let selection = QuickActions.aspectSelection(aspect, among: presets)
+        var options = presets.map { preset in
+            CameraStripOption(id: preset.label, title: preset.label, isSelected: preset == selection) {
+                QuickActions.setAspect(preset, model)
             }
         }
+        if !presets.contains(where: { $0.matches(aspect) }) {
+            options.append(CameraStripOption(id: "entered", title: aspect.label, isSelected: true) {
+                QuickActions.setAspect(aspect, model)
+            })
+        }
+        options.append(CameraStripOption(id: "custom", title: "Custom\u{2026}", hint: "Opens Settings.",
+                                         leadsElsewhere: true) {
+            // Settings holds the side fields; the bar shows the new ratio once it closes.
+            model.isSettingsPresented = true
+        })
+        return CameraStripRow(options: options)
+    }
+
+    /// The self timer's delays, then what the timer sheet set that none of them is, and the way into the sheet. A lit
+    /// value the sheet set opens the sheet too, as that is where it is changed.
+    static func timer(_ model: CameraModel, showSheet: @escaping () -> Void) -> CameraStripRow {
+        let schedule = model.settings.capture.schedule
+        let delays = CaptureSchedule.delayPresets
+        // A burst, an intervalometer or a delay set in the sheet is none of the plain delays.
+        let preset = schedule.shots == 1 ? delays.first(where: { abs($0 - schedule.delay) < 0.01 }) : nil
+        let bracket = SchedulePreview(model: model, mode: model.settings.mode).bracket
+        var options = delays.map { delay in
+            CameraStripOption(id: "delay \(delay)", title: QuickActions.delayLabel(delay),
+                              spokenTitle: delay > 0 ? HoldMenuText.spokenTime(delay) : nil,
+                              isSelected: preset == delay) {
+                Haptics.tick()
+                model.updateSettings { $0.capture.schedule = CaptureSchedule(delay: delay) }
+            }
+        }
+        if preset == nil {
+            options.append(CameraStripOption(id: "schedule", title: QuickActions.scheduleValue(schedule),
+                                             spokenTitle: schedule.summary, hint: "Opens the timer settings.",
+                                             isSelected: true, leadsElsewhere: true) {
+                Haptics.tick()
+                showSheet()
+            })
+        }
+        if let bracket {
+            options.append(CameraStripOption(id: "bracket", title: "Bracket",
+                                             spokenTitle: "Bracket, " + bracket.summary,
+                                             hint: "Opens the timer settings.", isMarked: true, leadsElsewhere: true) {
+                Haptics.tick()
+                showSheet()
+            })
+        }
+        options.append(CameraStripOption(id: "custom", title: "Custom\u{2026}", hint: "Intervalometer and brackets.",
+                                         leadsElsewhere: true, action: showSheet))
+        return CameraStripRow(options: options)
+    }
+
+    /// HEIF, HEIF High, JPEG, JPEG High, PNG, TIFF, and RAW only while a RAW file is on. A stack saves HEIF in place
+    /// of RAW only, so there RAW only is listed only while it is set, dimmed, saying so.
+    static func format(_ model: CameraModel) -> CameraStripRow {
+        let current = PhotoFormatChoice(model.settings.capture)
+        let choices = QuickActions.formatChoices(model)
+        // The setting stays listed where this mode or this camera doesn't offer it, so the strip shows what is set.
+        let rows = PhotoFormatChoice.allCases.filter { choices.contains($0) || $0 == current }
+        var note: String? = nil
+        let options = rows.map { choice -> CameraStripOption in
+            let offered = choices.contains(choice)
+            let reason = offered ? nil : formatReason(choice, model: model)
+            if let reason { note = reason }
+            return CameraStripOption(id: choice.rawValue, title: choice.title, hint: reason,
+                                     isSelected: choice == current, isEnabled: offered) {
+                Haptics.tick()
+                model.setPhotoFormat(choice)
+            }
+        }
+        return CameraStripRow(options: options, note: note)
+    }
+
+    /// Why a format that is set isn't offered here.
+    private static func formatReason(_ choice: PhotoFormatChoice, model: CameraModel) -> String? {
+        guard choice == .rawOnly, QuickActions.isStacked(model) else { return nil }
+        return QuickActions.stackedPhotos(model.settings.mode) + " are saved as HEIF."
+    }
+
+    /// Off, RAW and ProRAW. A kind this camera lacks dims, and in a stack the whole strip does, as a stack saves no
+    /// RAW.
+    static func raw(_ model: CameraModel) -> CameraStripRow {
+        let raw = model.settings.capture.rawFormat
+        let stacked = QuickActions.isStacked(model)
+        let options = RawFormat.allCases.map { choice in
+            CameraStripOption(id: choice.rawValue, title: choice.title,
+                              hint: rawDetail(choice, stacked: stacked, model: model), isSelected: choice == raw,
+                              isEnabled: !stacked && rawSupported(choice, model.capabilities)) {
+                Haptics.tick()
+                model.setRawFormat(choice)
+            }
+        }
+        return CameraStripRow(options: options, note: rawNote(raw, stacked: stacked, model: model))
+    }
+
+    private static func rawSupported(_ raw: RawFormat, _ capabilities: CameraCapabilities) -> Bool {
+        switch raw {
+        case RawFormat.none: return true
+        case .bayer: return capabilities.rawSupported
+        case .proRAW: return capabilities.proRAWSupported
+        }
+    }
+
+    /// Why a value is dimmed, or what it can't do here, for VoiceOver.
+    private static func rawDetail(_ raw: RawFormat, stacked: Bool, model: CameraModel) -> String? {
+        guard raw != RawFormat.none else { return nil }
+        if stacked { return QuickActions.stackedPhotos(model.settings.mode) + " have no RAW." }
+        if !rawSupported(raw, model.capabilities) { return "Not on this camera" }
+        // Tested on the zoom itself: rawBlockedByZoom reads the stored setting, so it only holds once RAW is on, and
+        // the value has to warn before it is picked. The backends leave RAW out past a thousandth off 1.
+        if raw == .bayer, abs(model.settings.zoom - 1) > 0.001 {
+            // Macro keeps the 1x button lit, so "this zoom" would point at a lens that isn't the one running.
+            return model.isMacro ? "Not in macro" : "Not at this zoom"
+        }
+        return raw.detail
+    }
+
+    /// The line under the strip: why it is dimmed or what RAW can't do here, else what the RAW file in force is.
+    private static func rawNote(_ raw: RawFormat, stacked: Bool, model: CameraModel) -> String? {
+        if stacked { return QuickActions.stackedPhotos(model.settings.mode) + " have no RAW." }
+        let missing = [RawFormat.bayer, .proRAW].filter { !rawSupported($0, model.capabilities) }
+        if raw == .bayer, abs(model.settings.zoom - 1) > 0.001 {
+            return model.isMacro
+                ? "Macro photos are saved without RAW."
+                : "RAW needs a lens at its own zoom, such as 1\u{00D7}. Zoomed photos are saved without it."
+        }
+        if let detail = raw.detail { return detail }
+        if !missing.isEmpty {
+            return "This camera has no " + missing.map(\.title).joined(separator: " or ") + "."
+        }
+        return nil
+    }
+
+    /// 12 MP and 48 MP. 48 MP is the biggest size the lens gives, up to 48 MP, so a size this lens doesn't have says
+    /// what it takes. A stack is made from video frames at 12 MP, so the strip dims there.
+    static func resolution(_ model: CameraModel) -> CameraStripRow {
+        let shown = model.settings.capture.resolution.shownAs
+        let stacked = QuickActions.isStacked(model)
+        let mode = model.settings.mode
+        let sizes = model.capabilities.photoDimensions
+        var note: String? = nil
+        let options = PhotoResolution.offered.map { resolution -> CameraStripOption in
+            let detail = stacked
+                ? (resolution == .mp48 ? QuickActions.stackedPhotos(mode) + " are 12 MP." : nil)
+                : QuickActions.sizeDetail(resolution, sizes: sizes)
+            if resolution == shown || stacked, let detail { note = detail }
+            return CameraStripOption(id: resolution.rawValue, title: resolution.title, hint: detail,
+                                     isSelected: resolution == shown, isEnabled: !stacked) {
+                Haptics.tick()
+                model.setPhotoResolution(resolution)
+            }
+        }
+        return CameraStripRow(options: options, note: note.map { $0.hasSuffix(".") ? $0 : $0 + "." })
+    }
+
+    /// Off, Luma and RGB.
+    static func histogram(_ model: CameraModel) -> CameraStripRow {
+        let style = model.settings.display.histogram
+        return CameraStripRow(options: HistogramStyle.allCases.map { option in
+            CameraStripOption(id: option.rawValue, title: option.title, isSelected: option == style) {
+                QuickActions.set(\.display.histogram, to: option, model)
+            }
+        })
+    }
+}
+
+extension View {
+    /// A bar button whose tap opens a strip: its name, the value it shows and what the tap does now.
+    func barStripAccessibility(label: String, value: String, isOpen: Bool, hint: String? = nil) -> some View {
+        accessibilityLabel(label)
+            .accessibilityValue(value)
+            .accessibilityHint(hint ?? (isOpen ? "Hides the choices." : HoldMenuText.choicesHint))
     }
 }
 
@@ -868,6 +884,8 @@ private struct ItemText: View {
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .padding(.horizontal, 4)
+            // A new value rolls in as the chips' do; with Reduce Motion it changes in place.
+            .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
     }
 }
 
@@ -896,29 +914,6 @@ private extension View {
     }
 }
 
-/// Diagonal stripes in a rounded square, the usual zebra symbol; SF Symbols has none. The drawer's Zebras item
-/// draws it.
-struct ZebraGlyph: View {
-    var body: some View {
-        Canvas { context, size in
-            let rect = CGRect(origin: .zero, size: size)
-            let outline = Path(roundedRect: rect.insetBy(dx: 0.75, dy: 0.75), cornerRadius: 3.5)
-            var stripes = Path()
-            var x = -size.height
-            while x < size.width {
-                stripes.move(to: CGPoint(x: x, y: size.height))
-                stripes.addLine(to: CGPoint(x: x + size.height, y: 0))
-                x += 4.5
-            }
-            context.stroke(outline, with: .foreground, lineWidth: 1.5)
-            context.clip(to: outline)
-            context.stroke(stripes, with: .foreground, lineWidth: 1.5)
-        }
-        .frame(width: 18, height: 18)
-        .accessibilityHidden(true)
-    }
-}
-
 /// Rotates its content with the phone. Motion is read here so attitude updates redraw single icons, not the bar.
 private struct Upright<Content: View>: View {
     let model: CameraModel
@@ -937,7 +932,7 @@ private struct Upright<Content: View>: View {
 
 // MARK: - Quick actions
 
-/// What a quick setting does, for the drawer and the top bar alike, so a button on the bar and its item in the
+/// What a quick setting does, for the drawer and the top bar alike, so a button on the bar and its tile in the
 /// drawer always offer the same values in the same order.
 @MainActor
 enum QuickActions {
@@ -948,7 +943,7 @@ enum QuickActions {
         !aspect.matches(CameraSettings.default.capture.aspect)
     }
 
-    /// The row a menu marks. A saved ratio within half a percent of a preset reads as that preset.
+    /// The value a strip lights. A saved ratio within half a percent of a preset reads as that preset.
     static func aspectSelection(_ aspect: AspectRatio, among presets: [AspectRatio]) -> AspectRatio {
         presets.first(where: { $0.matches(aspect) }) ?? aspect
     }
@@ -991,14 +986,29 @@ enum QuickActions {
         return mode != .video && !(mode == .long && model.settings.longExposure.bulb)
     }
 
-    /// A menu row, worded like the other menus ("3 s"); the drawer's value and the bar keep "3s".
-    static func delayTitle(_ delay: Double) -> String {
-        delay > 0 ? HoldMenuText.time(delay) : "Off"
+    /// A delay as the bar, the strip and the tile write it: "Off", "3s", "10s".
+    static func delayLabel(_ delay: Double) -> String {
+        delay > 0 ? Formatting.compactDuration(delay) : "Off"
+    }
+
+    /// "Off", "3s", "10s ×5", or "5 shots" for an intervalometer with no delay.
+    static func scheduleValue(_ schedule: CaptureSchedule) -> String {
+        if schedule.isOff { return "Off" }
+        if schedule.shots == 1 { return Formatting.compactDuration(schedule.delay) }
+        if schedule.delay > 0 {
+            return Formatting.compactDuration(schedule.delay) + " \u{00D7}\(schedule.shots)"
+        }
+        return "\(schedule.shots) shots"
+    }
+
+    /// A bracket the next press takes, as the Timer button shows it; nil where none would be shot.
+    static func bracketInForce(_ model: CameraModel) -> BracketPlan? {
+        SchedulePreview(model: model, mode: model.settings.mode).bracket
     }
 
     // MARK: Lists and switches
 
-    /// A menu's pick.
+    /// A strip's pick.
     static func set<Value>(_ keyPath: WritableKeyPath<CameraSettings, Value>, to value: Value, _ model: CameraModel) {
         Haptics.tick()
         model.updateSettings { $0[keyPath: keyPath] = value }
@@ -1012,7 +1022,7 @@ enum QuickActions {
         }
     }
 
-    /// "Off", "MF", "On": short enough for the drawer's value line.
+    /// "Off", "MF", "On": short enough for a tile's value.
     static func peakingValue(_ mode: PeakingMode) -> String {
         switch mode {
         case .off: return "Off"
@@ -1030,21 +1040,21 @@ enum QuickActions {
         return mode.usesStacking || (mode == .manual && model.shutterIsStacked)
     }
 
-    /// What the menus call a stack's photos where they say why a row is dimmed.
+    /// What the strips call a stack's photos where they say why a value is dimmed.
     static func stackedPhotos(_ mode: CaptureMode) -> String {
         mode.usesStacking ? "Night photos" : "Stacked photos"
     }
 
-    /// The format rows on offer, in order: no HEIF rows on a camera without HEIF, and RAW only only while a RAW file
-    /// is on and the photo isn't a stack.
+    /// The format values on offer, in order: no HEIF on a camera without HEIF, and RAW only only while a RAW file is
+    /// on and the photo isn't a stack.
     static func formatChoices(_ model: CameraModel) -> [PhotoFormatChoice] {
         let rawOn = model.settings.capture.rawFormat != RawFormat.none
         return PhotoFormatChoice.choices(heif: model.capabilities.heifSupported, rawOn: rawOn && !isStacked(model))
     }
 
-    /// The format set, or HEIF in place of RAW only in a stack. The drawer shows this, and its RAW item beside it says
-    /// where else no RAW file is taken. The bar's face has no such neighbour, so it puts HEIF in place of RAW only there
-    /// too.
+    /// The format set, or HEIF in place of RAW only in a stack. The drawer shows this, and its RAW tile beside it
+    /// says where else no RAW file is taken. The bar's face has no such neighbour, so it puts HEIF in place of RAW
+    /// only there too.
     static func shownFormat(_ model: CameraModel) -> PhotoFormatChoice {
         let choice = PhotoFormatChoice(model.settings.capture)
         return choice == .rawOnly && isStacked(model) ? .heif : choice
@@ -1066,7 +1076,7 @@ enum QuickActions {
 
     /// The size a photo comes out at with `resolution` among a lens's `sizes`, where that isn't the size the setting
     /// shows as: "12 MP" for 48 MP on the selfie camera. nil where the lens has that size, or lists none. The photo
-    /// output picks by the same rule, and the Format menu, the drawer and VoiceOver all take the size from here.
+    /// output picks by the same rule, and the Format strip, the drawer and VoiceOver all take the size from here.
     static func sizeInstead(_ resolution: PhotoResolution, sizes: [PixelSize]) -> String? {
         guard let index = resolution.pick(amongPixelCounts: sizes.map(\.pixelCount)), sizes.indices.contains(index)
         else { return nil }

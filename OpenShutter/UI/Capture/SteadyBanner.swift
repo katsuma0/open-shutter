@@ -31,10 +31,10 @@ private struct SteadyBannerSlot: View {
         let turns = model.motion.quarterTurns
         let degrees = model.motion.iconRotationDegrees
         let reduceMotion = systemReduceMotion || AppearanceStore.shared.reduceMotion
-        // The screen fades the sign out under the open quick settings panel but keeps its room, and Settings covers
-        // it while the camera and the motion sensor run on, so the wave would go on flowing where nobody sees it.
-        // The Camera Control's overlay hides the panel.
-        let isCovered = (model.isDrawerOpen && !model.controlsFullscreen) || model.isSettingsPresented
+        // The screen fades the sign out under the open quick settings panel or a top bar strip but keeps its room,
+        // and Settings covers it while the camera and the motion sensor run on, so the wave would go on flowing
+        // where nobody sees it. The Camera Control's overlay hides the panel.
+        let isCovered = (CameraPanels.coverTop(model) && !model.controlsFullscreen) || model.isSettingsPresented
         ZStack {
             if let message {
                 // One pill for as long as a status shows: a new state changes its words and colour in place. Two
