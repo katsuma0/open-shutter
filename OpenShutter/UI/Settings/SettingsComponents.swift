@@ -2,7 +2,7 @@ import SwiftUI
 import CoreLocation
 import CameraCore
 
-// Building blocks shared by the Settings form and the pages it leads to.
+// Building blocks shared by the Settings tabs and the pages they lead to.
 
 extension CameraModel {
     /// Reads the live setting and writes through updateSettings, so every change is saved and re-applied.
@@ -12,133 +12,32 @@ extension CameraModel {
             set: { newValue in self.updateSettings { $0[keyPath: keyPath] = newValue } }
         )
     }
+
+    /// Switches a setting that is on or off, through updateSettings, as a switch bound to settingBinding would.
+    func flipSetting(_ keyPath: WritableKeyPath<CameraSettings, Bool>) {
+        updateSettings { $0[keyPath: keyPath].toggle() }
+    }
+}
+
+extension TileTone {
+    /// Auto is the camera's, on is set, off is off.
+    static func of(_ state: TriState) -> TileTone {
+        switch state {
+        case .automatic: return .auto
+        case .on: return .set
+        case .off: return .off
+        }
+    }
 }
 
 /// `supported` in the type's own order plus the saved value, even when the current camera lacks it. Without it the
-/// menu would show a blank selection for a setting that is still saved and still applies on other cameras.
+/// picker would show no choice for a setting that is still saved and still applies on other cameras.
 func pickerOptions<Value: CaseIterable & Equatable>(_ supported: [Value], current: Value) -> [Value] {
     Value.allCases.filter { supported.contains($0) || $0 == current }
 }
 
 func pickerNumbers(_ supported: [Double], current: Double) -> [Double] {
     supported.contains(current) ? supported : (supported + [current]).sorted()
-}
-
-/// A menu picker whose rows are titled by a closure, so CameraCore's enums and plain numbers share one row style.
-struct SettingsPicker<Value: Hashable>: View {
-    let title: String
-    let selection: Binding<Value>
-    let options: [Value]
-    let label: (Value) -> String
-
-    init(_ title: String, selection: Binding<Value>, options: [Value], label: @escaping (Value) -> String) {
-        self.title = title
-        self.selection = selection
-        self.options = options
-        self.label = label
-    }
-
-    var body: some View {
-        Picker(title, selection: selection) {
-            ForEach(options, id: \.self) { option in
-                Text(label(option)).tag(option)
-            }
-        }
-    }
-}
-
-/// A menu picker whose row has a second line saying what the chosen value does, for values whose name alone says too
-/// little: RAW or ProRAW, Minimal to Maximum, Real, Blur or Trails. In a Form the second text of a label is the row's
-/// subtitle.
-struct SettingsDetailPicker<Value: Hashable>: View {
-    let title: String
-    let selection: Binding<Value>
-    let options: [Value]
-    let label: (Value) -> String
-    let detail: String?
-
-    init(_ title: String, selection: Binding<Value>, options: [Value], label: @escaping (Value) -> String,
-         detail: String?) {
-        self.title = title
-        self.selection = selection
-        self.options = options
-        self.label = label
-        self.detail = detail
-    }
-
-    var body: some View {
-        Picker(selection: selection) {
-            ForEach(options, id: \.self) { option in
-                Text(label(option)).tag(option)
-            }
-        } label: {
-            if let detail {
-                Text(title)
-                Text(detail)
-            } else {
-                Text(title)
-            }
-        }
-    }
-}
-
-/// A titled slider that keeps its value to itself while the finger is down and commits on release, so a drag
-/// doesn't save and re-apply the settings on every frame. VoiceOver adjusts without a drag, so those commit at once.
-struct SettingsSlider: View {
-    let title: String
-    let value: Double
-    let range: ClosedRange<Double>
-    let step: Double
-    let format: (Double) -> String
-    let onCommit: (Double) -> Void
-
-    @State private var draft: Double? = nil
-    @State private var isDragging = false
-
-    var body: some View {
-        let shown = Self.clamped(draft ?? value, to: range)
-        VStack(alignment: .leading, spacing: 4) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(format(shown))
-                    .monospacedDigit()
-                    .foregroundStyle(.secondary)
-            }
-            .accessibilityHidden(true)
-            Slider(value: sliderValue, in: range, step: step) { editing in
-                isDragging = editing
-                if !editing { commitDraft() }
-            }
-            .accessibilityLabel(title)
-            .accessibilityValue(format(shown))
-        }
-    }
-
-    private var sliderValue: Binding<Double> {
-        Binding(
-            get: { draft ?? value },
-            set: { newValue in
-                draft = newValue
-                if !isDragging { commitDraft() }
-            }
-        )
-    }
-
-    private func commitDraft() {
-        guard let pending = draft else { return }
-        draft = nil
-        if abs(pending - value) > 1e-9 {
-            onCommit(pending)
-        }
-    }
-
-    /// The label reads what the thumb shows. A saved value outside the range would disagree with it, and the
-    /// percent formatter converts to Int, which traps on a value out of range.
-    private static func clamped(_ value: Double, to range: ClosedRange<Double>) -> Double {
-        guard value.isFinite else { return range.lowerBound }
-        return min(max(value, range.lowerBound), range.upperBound)
-    }
 }
 
 extension View {
@@ -151,7 +50,8 @@ extension View {
     }
 }
 
-/// A footer made of optional sentences, so each section can assemble its explanation from conditions.
+/// A footer made of optional sentences, so each section can assemble its explanation from conditions. The pages
+/// Settings pushes, and Photo info, write their footers with it.
 struct SettingsFooter: View {
     private let text: String
 
@@ -208,7 +108,7 @@ struct SettingsTextRow: View {
     }
 }
 
-/// Names of disabled rows, turned into one sentence for the footer that explains them.
+/// Names of dimmed tiles, turned into one sentence for the note that explains them.
 struct UnavailableFeatures {
     private var missing: [String] = []
     private var needsIOS26: [String] = []
@@ -279,8 +179,8 @@ struct UnavailableFeatures {
     }
 }
 
-/// What the current camera's formats can record, so the video menus only offer combinations that exist. Here and
-/// not with the Video page, because Reset all settings fits the default video to them as well.
+/// What the current camera's formats can record, so the video pickers only offer combinations that exist. Here and
+/// not with the Video tab, because Reset all settings fits the default video to them as well.
 enum VideoFormatChoices {
     /// Offered before the camera has listed its formats; nothing is filtered or fitted until it has.
     static let fallbackFrameRates: [Double] = [24, 25, 30, 60]
@@ -330,9 +230,8 @@ enum VideoFormatChoices {
     }
 }
 
-/// Whether the app may read location, so the location row can say why photos carry no place. LocationProvider owns
-/// the real updates; this one only watches the permission. The sheet makes one and hands it to the short list and to
-/// the Photos page, whichever shows the row.
+/// Whether the app may read location, so the location tile can say why photos carry no place. LocationProvider owns
+/// the real updates; this one only watches the permission. The sheet makes one and hands it to the Shoot tab.
 @MainActor
 @Observable
 final class LocationPermissionWatcher: NSObject, CLLocationManagerDelegate {

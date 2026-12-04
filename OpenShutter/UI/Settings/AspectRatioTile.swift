@@ -1,50 +1,28 @@
 import SwiftUI
 import CameraCore
 
-/// The Camera section of Settings: the shape photos are cropped to, the grid and the level. It comes right after the
-/// Advanced settings switch whether that is on or off, so what frames the picture stays one tap from the camera's
-/// gear.
-struct CameraSection: View {
+/// The shape photos are cropped to: the presets in the tile's picker, and under them any other shape by its two
+/// sides. A saved ratio within half a percent of a preset reads as that preset.
+struct AspectRatioTile: View {
     let model: CameraModel
 
     var body: some View {
         let aspect = model.settings.capture.aspect
+        let shown = AspectRatio.presets.first(where: { $0.matches(aspect) }) ?? aspect
+        // Lit away from the shape a fresh install frames, as the top bar's shape button is.
+        let isFresh = aspect.matches(CameraSettings.default.capture.aspect)
 
-        Section {
-            // Animated, so the custom row slides in and out with a pick rather than popping.
-            Picker("Aspect ratio", selection: aspectBinding.animation(Theme.Motion.rows)) {
-                ForEach(Self.aspectOptions(current: aspect)) { ratio in
-                    Text(ratio.label).tag(ratio)
-                }
+        SettingsChoiceTile(.aspect, "Aspect ratio", options: Self.aspectOptions(current: aspect), selection: shown,
+                           title: \.label, tone: isFresh ? .plain : .set) { ratio in
+            model.updateSettings { $0.capture.aspect = ratio }
+        } extra: {
+            CustomAspectRow(aspect: aspect) { ratio in
+                model.updateSettings { $0.capture.aspect = ratio }
             }
-            .id(SettingsAnchor.camera)
-            // Any other shape is for the full list, unless one is saved: then it stays where it can be changed.
-            if model.showsAdvancedSettings || !AspectRatio.presets.contains(where: { $0.matches(aspect) }) {
-                CustomAspectRow(aspect: aspect) { ratio in
-                    model.updateSettings { $0.capture.aspect = ratio }
-                }
-            }
-            SettingsPicker("Grid", selection: model.settingBinding(\.display.grid),
-                         options: GridStyle.allCases, label: \.title)
-            Toggle("Level", isOn: model.settingBinding(\.display.showLevel))
-        } header: {
-            Text("Camera")
-                .settingsHeader()
         }
     }
 
-    /// A saved ratio within half a percent of a preset reads as that preset, so the menu marks the preset.
-    private var aspectBinding: Binding<AspectRatio> {
-        Binding(
-            get: {
-                let aspect = model.settings.capture.aspect
-                return AspectRatio.presets.first(where: { $0.matches(aspect) }) ?? aspect
-            },
-            set: { ratio in model.updateSettings { $0.capture.aspect = ratio } }
-        )
-    }
-
-    /// A custom ratio gets its own row, or the menu would show no selection.
+    /// A custom ratio gets its own choice, or the strip would show none chosen.
     private static func aspectOptions(current: AspectRatio) -> [AspectRatio] {
         let presets = AspectRatio.presets
         return presets.contains(where: { $0.matches(current) }) ? presets : presets + [current]
@@ -66,18 +44,24 @@ private struct CustomAspectRow: View {
     @State private var longText: String?
     @State private var shortText: String?
     @FocusState private var editing: Side?
+    /// Room for "1.85" at the default text size, growing with it.
+    @ScaledMetric(relativeTo: .subheadline) private var fieldWidth: CGFloat = 72
 
     private static let range = 1.0...100.0
 
     var body: some View {
-        HStack(spacing: 6) {
+        // The label over the sides, so both stay whole at the largest text sizes.
+        VStack(alignment: .leading, spacing: 6) {
             Text("Custom ratio")
-            Spacer(minLength: 8)
-            field("Long side", draft: $longText, saved: aspect.long, side: .long)
-            Text(":")
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            field("Short side", draft: $shortText, saved: aspect.short, side: .short)
+                .tileLabel()
+            HStack(spacing: 8) {
+                field("Long side", draft: $longText, saved: aspect.long, side: .long)
+                Text(":")
+                    .font(Theme.Tile.choiceFont)
+                    .foregroundStyle(Theme.secondaryText)
+                    .accessibilityHidden(true)
+                field("Short side", draft: $shortText, saved: aspect.short, side: .short)
+            }
         }
         // Moving from one field to the other keeps the draft; leaving both saves it.
         .onChange(of: editing) { _, side in
@@ -88,8 +72,8 @@ private struct CustomAspectRow: View {
             longText = nil
             shortText = nil
         }
-        // Closing Settings or opening one of its pages with the keyboard still up keeps what was typed, even a side
-        // still waiting for the other.
+        // Closing Settings, folding the picker away or swiping to another tab with the keyboard still up keeps what
+        // was typed, even a side still waiting for the other.
         .onDisappear { commit(force: true) }
         .toolbar {
             // The decimal pad has no return key.
@@ -105,10 +89,12 @@ private struct CustomAspectRow: View {
     private func field(_ title: String, draft: Binding<String?>, saved: Double, side: Side) -> some View {
         TextField(title, text: Binding(get: { draft.wrappedValue ?? Self.text(saved) }, set: { draft.wrappedValue = $0 }))
             .keyboardType(.decimalPad)
-            .multilineTextAlignment(.trailing)
-            .monospacedDigit()
+            .multilineTextAlignment(.center)
+            .font(Theme.Tile.choiceFont)
             .focused($editing, equals: side)
-            .frame(width: 64)
+            .frame(width: fieldWidth)
+            .frame(minHeight: 40)
+            .background(Theme.Tile.trackFill, in: Capsule())
     }
 
     private func commit(force: Bool = false) {
