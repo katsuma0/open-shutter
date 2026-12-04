@@ -540,7 +540,7 @@ private struct BarHistogram: View {
 
 /// NIGHT's button in the histogram's place: shows or hides the steady sign, the words over the picture that say
 /// whether the phone is still enough and the line beside them. A tap switches it, as Live Photo's does. The switch
-/// covers the sign of a stacked MANUAL shutter too, and Settings > Viewfinder has it as well.
+/// covers the sign of a stacked MANUAL shutter too, and Settings > Display has it as well.
 private struct BarSteadySign: View {
     let model: CameraModel
 

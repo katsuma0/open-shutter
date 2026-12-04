@@ -19,8 +19,9 @@ final class AppearanceStore {
     /// Text and glyphs on an accent fill. Black reads on every camera shade and white on every light-sheet shade, so
     /// this depends on light or dark alone: black on the camera and in dark sheets, white in light sheets.
     let onAccent = Color(uiColor: UIColor { traits in traits.userInterfaceStyle == .light ? .white : .black })
-    /// Light or dark for Settings and the lists it leads to. Always set: Match iPhone resolves to the phone's own
-    /// look, because the app holds itself dark and a sheet that asked for nothing would come out dark too.
+    /// Light or dark for the gallery and the timer; Settings holds itself dark. Always set: Match iPhone resolves to
+    /// the phone's own look, because the app holds itself dark and a sheet that asked for nothing would come out
+    /// dark too.
     private(set) var sheetScheme: ColorScheme? = .dark
     private(set) var largerLabels = false
     private(set) var solidControls = false
@@ -188,11 +189,3 @@ private struct SheetAppearance: ViewModifier {
     }
 }
 
-/// Switches in Settings are the system's green, as in iOS Settings, so the accent marks only values, buttons and
-/// sliders instead of every row of the form.
-struct SettingsSwitchStyle: ToggleStyle {
-    func makeBody(configuration: Configuration) -> some View {
-        Toggle(configuration)
-            .tint(.green)
-    }
-}

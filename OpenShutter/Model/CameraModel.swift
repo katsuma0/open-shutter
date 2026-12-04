@@ -683,7 +683,7 @@ final class CameraModel {
             store.save(stored)
             store.clearAdvancedSnapshot()
         }
-        // The night shot plans for a tripod unless the person says otherwise in Settings > Night. A save from the
+        // The night shot plans for a tripod unless the person says otherwise in Settings > Exposure. A save from the
         // build that had no control for it on the camera screen is moved to tripod once, whatever it held: an old
         // Handheld would have shown only as shots that came out differently. A choice made since stays, wherever it
         // was made.
@@ -960,18 +960,7 @@ final class CameraModel {
         preparePhotos()
     }
 
-    // MARK: - Advanced settings and the carousel
-
-    /// Settings lists every option, in groups. Off keeps the page to the ones most people change. Nothing about
-    /// the camera follows it.
-    var showsAdvancedSettings: Bool { settings.interface.advancedSettings }
-
-    func setAdvancedSettings(_ on: Bool) {
-        guard on != showsAdvancedSettings else { return }
-        var next = settings
-        next.interface.advancedSettings = on
-        commit(next)
-    }
+    // MARK: - The carousel
 
     /// Modes in the carousel, left to right. NIGHT stands for the night shot and the long exposure scenes.
     var availableModes: [CaptureMode] { CaptureMode.carouselOrder }
@@ -3717,7 +3706,7 @@ final class CameraModel {
 
     // MARK: - Photo format
 
-    // The top bar's Format menu, the quick settings and Settings > Photos set the format through these, so each
+    // The top bar's Format strip, the quick settings and Settings' Shoot tab set the format through these, so each
     // shows what the others set.
 
     /// One row of the format list: the container and High. The Quality slider keeps its value for plain HEIF and

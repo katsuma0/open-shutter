@@ -655,7 +655,7 @@ private enum QuickChoices {
         }
     }
 
-    /// Tripod, Handheld or Auto, as Settings > Night lists them.
+    /// Tripod, Handheld or Auto, as Settings' Tripod or handheld tile lists them.
     static func stability(_ model: CameraModel) -> CameraStripRow {
         let stability = model.settings.night.stability
         return CameraStripRow(options: NightStabilityChoice.allCases.map { choice in

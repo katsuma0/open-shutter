@@ -1181,7 +1181,8 @@ private struct CarouselSlot: View {
         // Hidden but still laid out, so the controls around it don't jump when recording starts.
         .opacity(isHidden ? 0 : (activity.isCountdown || sequenceRunning ? Theme.Dim.held : 1))
         .animation(Theme.snappy, value: activity.isCountdown || sequenceRunning)
-        // Photos still being saved keep the session as it is. Not dimmed for them, which would blink after each shot.
+        // Photos the camera is still taking keep the session as it is. Not dimmed for them, which would blink after each
+        // shot.
         .disabled(activity.isBusy || sequenceRunning || model.photosInFlight > 0)
         .accessibilityHidden(isHidden)
         // Fades with the thumbnail and the flip button beside it.
@@ -1501,7 +1502,7 @@ private struct FlipButton: View {
             }
         }
         .buttonStyle(GlassCircleButtonStyle(size: 48))
-        // A flip reconfigures the session, which waits for photos still being saved.
+        // A flip reconfigures the session, which waits for photos the camera is still taking.
         .disabled(!hasFront || activity.isBusy || model.photosInFlight > 0)
         .opacity(isHidden ? 0 : (hasFront ? 1 : Theme.Dim.off))
         .allowsHitTesting(!isHidden)

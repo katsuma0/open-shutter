@@ -378,9 +378,8 @@ extension View {
     }
 }
 
-/// Decides zoom or plain once, as the sheet opens. Read live, the Reduce Motion switch on Settings' own
-/// Accessibility page would swap the branch under the open sheet, which rebuilds Settings and drops it back to
-/// its first page.
+/// Decides zoom or plain once, as the sheet opens. Read live, the Reduce motion tile on Settings' Setup tab would
+/// swap the branch under the open sheet, which rebuilds Settings and drops it back to its first tab.
 private struct SettingsZoomTransition: ViewModifier {
     let namespace: Namespace.ID
     @State private var zooms = !AppearanceStore.shared.reduceMotion

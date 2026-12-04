@@ -3,7 +3,7 @@ import PhotosUI
 import _PhotosUI_SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings > Photo info: pick a picture from Photos or Files and see everything saved in it. The picker runs
+/// Settings > Setup > Photo info: pick a picture from Photos or Files and see everything saved in it. The picker runs
 /// outside the app, so this needs no library access; the file is read from a copy that goes when the page closes.
 struct PhotoInfoToolView: View {
     @State private var tool = PhotoInfoTool()
