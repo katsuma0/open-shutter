@@ -87,8 +87,7 @@ extension SettingsSearchEntry {
         tile(.silentShutter, "Silent shutter", ["sound", "mute", "quiet"], requirement: .silentShutter),
         tile(.fasterShooting, "Prioritize faster shooting", ["speed", "burst"]),
         tile(.location, "Location tags", ["GPS", "place", "where"]),
-        page(.photoDetails, "Your name", ["artist", "author", "metadata", "credit"]),
-        page(.photoDetails, "Copyright", ["metadata", "credit"]),
+        page(.photoDetails, "Name and copyright", ["your name", "artist", "author", "metadata", "credit"]),
 
         // Focus
         tile(.focusRange, "Focus range", ["near", "far", "macro"]),

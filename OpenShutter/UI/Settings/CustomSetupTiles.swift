@@ -45,6 +45,7 @@ private struct SetupSlotTile: View {
         .accessibilityLabel(code)
         .accessibilityValue(setup.map { "\(name). \($0.summary)" } ?? "Empty")
         .accessibilityHint(isOpen ? "Hides recall and save." : "Shows recall and save.")
+        .settingsRevealFocus(item)
         // The picker's buttons, for VoiceOver's actions rotor too.
         .accessibilityActions {
             if setup != nil {

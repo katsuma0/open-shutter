@@ -200,9 +200,21 @@ final class SettingsMenuState {
 
     /// Settings opens on the tab it was closed on, while the app runs, as a camera's menu does.
     private static var lastTab: SettingsTab = .shoot
+    /// A tile the next Settings opens on, with its picker open and lit, once. The camera's aspect strip sends its
+    /// Custom… here, as the side fields are in the Aspect ratio tile's picker.
+    static var nextReveal: SettingsItem?
 
     init() {
-        tab = Self.lastTab
+        if let item = Self.nextReveal {
+            // Set in init, so the tab shows no slide and plays no tick.
+            Self.nextReveal = nil
+            Self.lastTab = item.tab
+            tab = item.tab
+            expanded = item
+            pulse = SettingsPulse(item: item)
+        } else {
+            tab = Self.lastTab
+        }
     }
 
     func isOpen(_ item: SettingsItem) -> Bool { expanded == item }

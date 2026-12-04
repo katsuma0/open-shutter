@@ -682,8 +682,8 @@ enum CameraStripChoices {
         })
     }
 
-    /// Every shape, a ratio entered in Settings as a value of its own, and the way to enter one: Custom ratio, in
-    /// the Camera section at the top of Settings.
+    /// Every shape, a ratio entered in Settings as a value of its own, and the way to enter one: the side fields in
+    /// the Aspect ratio tile's picker on Settings' Shoot tab.
     static func aspect(_ model: CameraModel) -> CameraStripRow {
         let presets = AspectRatio.presets
         let aspect = model.settings.capture.aspect
@@ -700,7 +700,8 @@ enum CameraStripChoices {
         }
         options.append(CameraStripOption(id: "custom", title: "Custom\u{2026}", hint: "Opens Settings.",
                                          leadsElsewhere: true) {
-            // Settings holds the side fields; the bar shows the new ratio once it closes.
+            // Settings holds the side fields, so it opens on them; the bar shows the new ratio once it closes.
+            SettingsMenuState.nextReveal = .aspect
             model.isSettingsPresented = true
         })
         return CameraStripRow(options: options)

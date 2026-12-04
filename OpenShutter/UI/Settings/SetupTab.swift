@@ -246,6 +246,7 @@ private struct ResetTile: View {
         .id(SettingsItem.reset)
         .accessibilityLabel("Reset all settings")
         .accessibilityHint("Asks before it resets.")
+        .settingsRevealFocus(.reset)
         .confirmationDialog("Reset all settings?", isPresented: $isConfirming, titleVisibility: .visible) {
             Button("Reset", role: .destructive, action: resetAll)
             Button("Cancel", role: .cancel) {}

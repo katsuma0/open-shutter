@@ -179,6 +179,9 @@ struct SettingsTabPage<Content: View>: View {
     let content: Content
 
     @Environment(SettingsMenuState.self) private var menu
+    /// The picker this page last scrolled to. A pushed page makes the tab go away and come back, which runs the
+    /// scroll again, and a picker still open from before isn't new then: the place the person left stays.
+    @State private var shownPanel: SettingsItem? = nil
 
     init(_ tab: SettingsTab, @ViewBuilder content: () -> Content) {
         self.tab = tab
@@ -204,7 +207,12 @@ struct SettingsTabPage<Content: View>: View {
                 withAnimation(Theme.Motion.rows) { proxy.scrollTo(pulse.item, anchor: .center) }
             }
             .task(id: menu.expanded) {
-                guard let item = menu.expanded, item.tab == tab else { return }
+                guard let item = menu.expanded, item.tab == tab else {
+                    shownPanel = nil
+                    return
+                }
+                guard item != shownPanel else { return }
+                shownPanel = item
                 // Once the picker has grown, the least scroll that shows all of it.
                 try? await Task.sleep(for: .milliseconds(320))
                 guard !Task.isCancelled else { return }
@@ -296,7 +304,7 @@ struct SettingsTileFace: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if leadsToPage {
                     Image(systemName: "chevron.forward")
-                        .font(.caption2.weight(.semibold))
+                        .font(.caption2.weight(.light))
                         .foregroundStyle(Theme.tertiaryText)
                 }
             }
@@ -363,6 +371,37 @@ private struct SettingsTilePulse: ViewModifier {
     }
 }
 
+/// Moves VoiceOver to the tile a search led to. Its light is hidden from VoiceOver, and without this the focus
+/// stays at the top of the sheet. On the tile's own element, which its face is merged into.
+private struct SettingsTileRevealFocus: ViewModifier {
+    let item: SettingsItem
+
+    /// Optional, as SettingsTilePulse has it.
+    @Environment(SettingsMenuState.self) private var menu: SettingsMenuState?
+    @AccessibilityFocusState private var isFocused: Bool
+
+    func body(content: Content) -> some View {
+        let pulse = menu?.pulse?.item == item ? menu?.pulse : nil
+        content
+            .accessibilityFocused($isFocused)
+            .task(id: pulse) {
+                guard pulse != nil else { return }
+                // Once the page has scrolled to it, as the light comes on: VoiceOver can't move to a tile still off
+                // screen.
+                try? await Task.sleep(for: .milliseconds(380))
+                guard !Task.isCancelled else { return }
+                isFocused = true
+            }
+    }
+}
+
+extension View {
+    /// VoiceOver goes to this tile when a search leads to it. After the tile's accessibility modifiers.
+    func settingsRevealFocus(_ item: SettingsItem) -> some View {
+        modifier(SettingsTileRevealFocus(item: item))
+    }
+}
+
 // MARK: - Switches
 
 /// A setting that is on or off: a tap switches it, the value saying On in the accent or Off in gray, with no
@@ -413,6 +452,7 @@ struct SettingsToggleTile: View {
         .accessibilityValue(isOn ? "On" : "Off")
         .accessibilityAddTraits(.isToggle)
         .accessibilityHint(hint ?? "")
+        .settingsRevealFocus(item)
     }
 }
 
@@ -472,6 +512,7 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
         .accessibilityLabel(spoken ?? label)
         .accessibilityValue(title(selection))
         .accessibilityHint(hint ?? (isOpen ? "Hides the choices." : "Shows the choices."))
+        .settingsRevealFocus(item)
         // Swipe up or down steps through the choices without opening the picker.
         .accessibilityAdjustableAction { direction in
             guard let index = options.firstIndex(of: selection) else { return }
@@ -718,6 +759,7 @@ struct SettingsSliderTile: View {
         .accessibilityLabel(spoken ?? label)
         .accessibilityValue(format(shown))
         .accessibilityHint(isOpen ? "Hides the slider." : "Shows a slider.")
+        .settingsRevealFocus(item)
         .accessibilityAdjustableAction { direction in
             let next: Double
             switch direction {
@@ -825,6 +867,7 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
         .accessibilityLabel(label)
         .accessibilityValue(name(selection))
         .accessibilityHint(isOpen ? "Hides the colors." : "Shows the colors.")
+        .settingsRevealFocus(item)
         .accessibilityAdjustableAction { direction in
             guard let index = options.firstIndex(of: selection) else { return }
             switch direction {
@@ -893,6 +936,7 @@ struct SettingsLinkTile: View {
         .accessibilityLabel(label)
         .accessibilityValue(value)
         .accessibilityHint("Opens \(page.title).")
+        .settingsRevealFocus(item)
     }
 }
 
@@ -914,6 +958,7 @@ struct SettingsInfoTile: View {
             .accessibilityElement(children: .ignore)
             .accessibilityLabel(label)
             .accessibilityValue(value)
+            .settingsRevealFocus(item)
     }
 }
 

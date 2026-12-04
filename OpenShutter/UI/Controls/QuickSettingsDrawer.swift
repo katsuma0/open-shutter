@@ -700,9 +700,10 @@ private enum QuickChoices {
             let name = setup?.name ?? ""
             if saving {
                 return CameraStripOption(id: "save \(slot)", title: code,
-                                         caption: setup == nil ? "Empty" : (name.isEmpty ? "Replace" : name),
+                                         // The use row above already names it; here the word says what a tap does.
+                                         caption: setup == nil ? "Empty" : "Replace",
                                          spokenTitle: "Save to " + code,
-                                         hint: setup == nil ? nil : "Replaces this setup.") {
+                                         hint: setup == nil ? nil : (name.isEmpty ? "Replaces this setup." : "Replaces \(name).")) {
                     // Without a name the slot keeps its own, and the model's toast says where it went.
                     model.saveSetup(slot: slot)
                     Haptics.tap()

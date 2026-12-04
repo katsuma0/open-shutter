@@ -72,9 +72,10 @@ private struct CustomAspectRow: View {
             longText = nil
             shortText = nil
         }
-        // Closing Settings, folding the picker away or swiping to another tab with the keyboard still up keeps what
-        // was typed, even a side still waiting for the other.
-        .onDisappear { commit(force: true) }
+        // Leaving saves what Done would: both sides, or one that doesn't cross the other. A side still waiting is
+        // dropped, since saved alone it swaps the sides (1.85 over 16:9 would crop to 4.86:1), and the tile still
+        // shows the saved shape.
+        .onDisappear { commit() }
         .toolbar {
             // The decimal pad has no return key.
             ToolbarItemGroup(placement: .keyboard) {
@@ -97,13 +98,13 @@ private struct CustomAspectRow: View {
             .background(Theme.Tile.trackFill, in: Capsule())
     }
 
-    private func commit(force: Bool = false) {
+    private func commit() {
         guard longText != nil || shortText != nil else { return }
         let long = Self.side(longText)
         let short = Self.side(shortText)
         // Saved now, the sides would swap and the side typed next would pair with the wrong one: 1.85 and then 1
         // over 4:3 would save 3:1.
-        if !force, (long == nil) != (short == nil),
+        if (long == nil) != (short == nil),
            (long.map { $0 < aspect.short } ?? false) || (short.map { $0 > aspect.long } ?? false) {
             return
         }
