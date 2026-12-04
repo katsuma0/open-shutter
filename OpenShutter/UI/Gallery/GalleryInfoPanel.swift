@@ -130,20 +130,27 @@ private struct InfoPanelSurface: View, Equatable {
         .contentShape(shape)
         .padding(.horizontal, InfoPanelStyle.sideMargin)
         .onChange(of: isShowing, initial: true) { _, showing in
-            if showing { hasShown = true }
+            guard showing else { return }
+            hasShown = true
+            // Rising again, it takes what this page measured, not a height it held for the last one.
+            fitHeight(PanelFit(height: wantedHeight, isRead: isRead), holds: false)
         }
-        .onChange(of: PanelFit(height: wantedHeight, isRead: isRead), initial: true) { _, fit in
-            fitHeight(fit)
+        .onChange(of: PanelFit(height: wantedHeight, isRead: isRead), initial: true) { old, fit in
+            // The first measure replaces the height it opened at, which was the last photo's, maybe in another viewer.
+            fitHeight(fit, holds: old.height != nil)
         }
         .task(id: LoadRequest(version: version, isShowing: isShowing)) {
             guard isShowing else { return }
             await store.load(asset, manager: manager)
         }
         .task(id: LoadRequest(version: version, isShowing: isShowing)) {
-            // Apple limits how often an app asks for place names: only for the page the person stays on.
-            guard isShowing, asset.location != nil else { return }
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+            // Apple limits how often an app asks for place names: only for the page the person stays on. A name
+            // already kept asks Apple nothing, so it lands before a favourite's or an edit's reading takes over.
+            guard isShowing, let coordinate = asset.location?.coordinate else { return }
+            if await PlaceLookup.shared.known(for: coordinate) == nil {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+            }
             await store.loadPlace(asset)
         }
     }
@@ -155,12 +162,12 @@ private struct InfoPanelSurface: View, Equatable {
         return max(min(headerHeight + contentHeight, room), headerHeight)
     }
 
-    /// Sets the panel's height from its content. Up on a photo whose file is still being read, it only grows, so the
-    /// placeholder never pulls it down before the read content sets it. Once read, it takes the content's height,
-    /// which settles it even when that measures as the placeholder did.
-    private func fitHeight(_ fit: PanelFit) {
+    /// Sets the panel's height from its content. Up on a photo whose file is still being read, and holding a height it
+    /// measured here, it only grows, so the placeholder never pulls it down before the read content sets it. Once read,
+    /// it takes the content's height, which settles it even when that measures as the placeholder did.
+    private func fitHeight(_ fit: PanelFit, holds: Bool) {
         guard let height = fit.height else { return }
-        motion.setOpenHeight(isShowing && !fit.isRead ? max(height, motion.openHeight) : height)
+        motion.setOpenHeight(holds && isShowing && !fit.isRead ? max(height, motion.openHeight) : height)
     }
 
     /// The grip and the time: a drag here moves the panel, with a little give upward, as a sheet has.
@@ -372,6 +379,7 @@ private struct ExposureDeck: View {
             ViewThatFits(in: .horizontal) {
                 row(cells)
                 grid(cells)
+                column(cells)
             }
             .padding(.vertical, 12)
             .tileSurface()
@@ -419,6 +427,16 @@ private struct ExposureDeck: View {
             }
         }
         .fixedSize(horizontal: false, vertical: true)
+    }
+
+    /// One a line, where even two side by side are wider than the panel. Last, since ViewThatFits shows its last
+    /// choice when none fits.
+    private func column(_ cells: [Cell]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(cells) { cell in ExposureCell(cell: cell) }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     /// Two by two, at text sizes too large for one line.
@@ -512,24 +530,44 @@ private struct StackStrip: View {
 private struct SpecList: View {
     let facts: PhotoFacts
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         let rows = Self.rows(facts)
         if !rows.isEmpty {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 9) {
-                ForEach(rows) { row in
-                    GridRow {
-                        InfoLabel(text: row.label)
-                            .gridColumnAlignment(.leading)
-                            .accessibilityHidden(true)
-                        SpecValue(row: row)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(row.label)
-                            .accessibilityValue(row.spoken)
+            if typeSize.isAccessibilitySize {
+                // Beside a label column this wide a value keeps only scraps, so each label sits over its value. By
+                // the text size rather than by fit, so the panel keeps one shape from photo to photo.
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 3) {
+                            InfoLabel(text: row.label)
+                                .accessibilityHidden(true)
+                            valueCell(row)
+                        }
+                    }
+                }
+            } else {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 9) {
+                    ForEach(rows) { row in
+                        GridRow {
+                            InfoLabel(text: row.label)
+                                .gridColumnAlignment(.leading)
+                                .accessibilityHidden(true)
+                            valueCell(row)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func valueCell(_ row: Row) -> some View {
+        SpecValue(row: row)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(row.label)
+            .accessibilityValue(row.spoken)
     }
 
     struct Row: Identifiable {
@@ -571,6 +609,8 @@ private struct SpecList: View {
 private struct SpecValue: View {
     let row: SpecList.Row
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -587,7 +627,8 @@ private struct SpecValue: View {
                     .foregroundStyle(InfoPanelStyle.secondary)
             }
         }
-        .lineLimit(1)
+        // At the accessibility sizes a long value wraps rather than cuts, even with the row to itself.
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         .minimumScaleFactor(0.8)
     }
 }
@@ -825,7 +866,9 @@ private struct InfoMap: View {
             .buttonStyle(.plain)
         }
         .onChange(of: spot) { _, spot in
-            withAnimation {
+            // The panel's own fade: with Reduce Motion it is none, and the map moves to the new place at once, as the
+            // rest of the panel does.
+            withAnimation(Theme.Motion.fade) {
                 camera = .region(spot.region)
             }
         }
@@ -888,14 +931,19 @@ private struct ViewCone: Shape {
 private struct InfoLabel: View {
     let text: String
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
+        // As Settings' tile labels: at the accessibility sizes spaced capitals give way to the word as it is spelled,
+        // which wraps, since WHITE BALANCE spread out is wider than a phone's row there.
+        let large = typeSize.isAccessibilitySize
         Text(text)
             .font(InfoPanelStyle.label)
-            .tracking(InfoPanelStyle.labelTracking)
-            .textCase(.uppercase)
+            .tracking(large ? 0 : InfoPanelStyle.labelTracking)
+            .textCase(large ? nil : .uppercase)
             .foregroundStyle(InfoPanelStyle.tertiary)
-            .lineLimit(1)
-            .fixedSize()
+            .lineLimit(large ? nil : 1)
+            .fixedSize(horizontal: !large, vertical: true)
     }
 }
 
