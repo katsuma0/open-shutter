@@ -118,6 +118,12 @@ enum AssetRequests {
         CGSize(width: wholePixels(points.width * scale * 2), height: wholePixels(points.height * scale * 2))
     }
 
+    /// What a video page asks for its still frame: the page's own pixels, as a video doesn't zoom. Whole pixels, for
+    /// the same reason as a photo page's.
+    static func posterPixelSize(points: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(width: wholePixels(points.width * scale), height: wholePixels(points.height * scale))
+    }
+
     /// A layout pass can hand over a size that isn't finite, which PageRequest's Int(_:) can't take.
     private static func wholePixels(_ value: CGFloat) -> CGFloat {
         guard value.isFinite, value >= 1 else { return 1 }
@@ -144,12 +150,17 @@ enum AssetRequests {
         }, cancel: { manager.cancelImageRequest($0) })
     }
 
-    /// Something to play a video with. iCloud videos stream.
-    static func playerItem(for asset: PHAsset, manager: PHImageManager) async -> AVPlayerItem? {
+    /// Something to play a video with. iCloud videos stream. `progress` gets the share of a download from iCloud, 0 to
+    /// 1, on PhotoKit's queue, when PhotoKit reports one.
+    static func playerItem(for asset: PHAsset, manager: PHImageManager,
+                           progress: (@Sendable (Double) -> Void)? = nil) async -> AVPlayerItem? {
         await first(of: stream(start: { (continuation: AsyncStream<AVPlayerItem>.Continuation) in
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .automatic
+            if let progress {
+                options.progressHandler = { share, _, _, _ in progress(share) }
+            }
             return manager.requestPlayerItem(forVideo: asset, options: options) { item, _ in
                 if let item {
                     continuation.yield(item)

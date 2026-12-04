@@ -544,41 +544,57 @@ struct LivePhotoBadge {
 
 // MARK: - Video
 
+/// A video opens on its still frame, where the zoom from the grid lands, and the player fades in over it once it can
+/// play. An iCloud video shows its download on the ring photos use.
 private struct VideoPage: View {
     let asset: PHAsset
     let manager: PHImageManager
     let isCurrent: Bool
     @State private var player: AVPlayer?
+    /// The video's frame from PhotoKit, over the player until the player can draw its own.
+    @State private var poster: UIImage?
+    /// The player can play, so its own picture shows and the poster has gone.
+    @State private var isReady = false
+    /// How far an iCloud video has come down, while PhotoKit says.
+    @State private var progress: Double?
     @State private var failed = false
+    @Environment(\.displayScale) private var displayScale
 
     var body: some View {
-        ZStack {
-            if let player {
-                VideoPlayer(player: player)
-            } else if failed {
-                Label("This video couldn't be loaded.", systemImage: "exclamationmark.triangle")
-                    .font(.footnote)
-                    .foregroundStyle(Color.white.opacity(0.7))
-            } else {
-                ProgressView()
-                    .tint(.white)
+        GeometryReader { proxy in
+            let request = PosterRequest(asset, size: proxy.size, scale: displayScale)
+            ZStack {
+                if let player {
+                    VideoPlayer(player: player)
+                } else if failed {
+                    Label("This video couldn't be loaded.", systemImage: "exclamationmark.triangle")
+                        .font(.footnote)
+                        .foregroundStyle(Color.white.opacity(0.7))
+                }
+                if let poster, !isReady, !failed {
+                    Image(uiImage: poster)
+                        .resizable()
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // A tap goes through to the player's controls.
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                        .transition(.opacity)
+                }
+                if player == nil, poster == nil, progress == nil, !failed {
+                    ProgressView()
+                        .tint(.white)
+                }
+                DownloadRing(progress: progress)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .task(id: request) {
+                await loadPoster(request)
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
         // Only a new video loads again: a favorite also changes the asset, and the video shouldn't restart.
         .task(id: asset.localIdentifier) {
-            guard player == nil else { return }
-            if let item = await AssetRequests.playerItem(for: asset, manager: manager) {
-                // The app never sets its audio session, so a video would play under whatever the camera left:
-                // the default category, which the Ring/Silent switch mutes, or after filming the capture session's
-                // PlayAndRecord, whose default output is the earpiece. Playback uses the speaker and plays with the
-                // switch on silent, as Photos does; the capture session sets PlayAndRecord again when it needs the
-                // microphone.
-                try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
-                player = AVPlayer(playerItem: item)
-            } else if !Task.isCancelled {
-                failed = true
-            }
+            await load()
         }
         .onChange(of: isCurrent) { _, current in
             if !current { player?.pause() }
@@ -587,6 +603,90 @@ private struct VideoPage: View {
             player?.pause()
         }
     }
+
+    /// The player, then the wait until it can play, when its own picture takes over from the poster. An item that
+    /// fails drops the poster too, so the player shows what it has, as it did before there was a poster. A page that
+    /// comes back before then waits again for the player it already has.
+    private func load() async {
+        if player == nil {
+            guard let item = await requestItem() else {
+                if !Task.isCancelled {
+                    withAnimation(Theme.Motion.fade) { failed = true }
+                }
+                return
+            }
+            // The app never sets its audio session, so a video would play under whatever the camera left: the
+            // default category, which the Ring/Silent switch mutes, or after filming the capture session's
+            // PlayAndRecord, whose default output is the earpiece. Playback uses the speaker and plays with the
+            // switch on silent, as Photos does; the capture session sets PlayAndRecord again when it needs the
+            // microphone.
+            try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .moviePlayback)
+            failed = false
+            player = AVPlayer(playerItem: item)
+        }
+        guard !isReady, let item = player?.currentItem else { return }
+        await Self.settled(item)
+        guard !Task.isCancelled else { return }
+        withAnimation(Theme.Motion.fade) { isReady = true }
+    }
+
+    /// The video's item. A download's share comes on PhotoKit's queue, through a stream read here, so the ring moves
+    /// in order and has stopped before the item is used.
+    private func requestItem() async -> AVPlayerItem? {
+        let (shares, feed) = AsyncStream.makeStream(of: Double.self, bufferingPolicy: .bufferingNewest(1))
+        let ring = Task {
+            for await share in shares { progress = share }
+        }
+        let item = await AssetRequests.playerItem(for: asset, manager: manager) { share in
+            feed.yield(share)
+        }
+        feed.finish()
+        await ring.value
+        progress = nil
+        return item
+    }
+
+    /// The video's frame, a soft one first when PhotoKit has it, until the player has taken over.
+    private func loadPoster(_ request: PosterRequest) async {
+        guard !isReady else { return }
+        for await update in AssetRequests.fullImage(for: asset, pixelSize: request.pixelSize, manager: manager) {
+            guard !isReady else { return }
+            // As on a photo page: the soft frame stands in only while nothing shows.
+            if case .value(let picture, let isFinal) = update, isFinal || poster == nil {
+                poster = picture
+            }
+        }
+    }
+
+    /// Returns once the item can play or has failed, read from its status as it changes, or when the wait is cut
+    /// short.
+    private static func settled(_ item: AVPlayerItem) async {
+        let (statuses, feed) = AsyncStream.makeStream(of: AVPlayerItem.Status.self)
+        let observation = item.observe(\.status, options: [.initial, .new]) { item, _ in
+            feed.yield(item.status)
+        }
+        defer { observation.invalidate() }
+        for await status in statuses where status != .unknown {
+            return
+        }
+    }
+}
+
+/// What a video page asks PhotoKit for its still frame: the page's own pixels, by AssetRequests.posterPixelSize. Keyed
+/// on the video rather than its version, as the player is, so a favourite doesn't ask again.
+private struct PosterRequest: Hashable {
+    let id: String
+    let width: Int
+    let height: Int
+
+    init(_ asset: PHAsset, size: CGSize, scale: CGFloat) {
+        id = asset.localIdentifier
+        let pixels = AssetRequests.posterPixelSize(points: size, scale: scale)
+        width = Int(pixels.width)
+        height = Int(pixels.height)
+    }
+
+    var pixelSize: CGSize { CGSize(width: width, height: height) }
 }
 
 // MARK: - Shared pieces
