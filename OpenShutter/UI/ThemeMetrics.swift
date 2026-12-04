@@ -98,6 +98,8 @@ struct TileValue: View {
     }
 
     var body: some View {
+        // With Reduce Motion, the app's or the system's, a value changes in place.
+        let rolls = rolls && !AppearanceStore.shared.reduceMotion
         HStack(alignment: .firstTextBaseline, spacing: SmallAutoMark.spacing(for: mark)) {
             Text(text)
                 .font(Theme.Tile.valueFont)

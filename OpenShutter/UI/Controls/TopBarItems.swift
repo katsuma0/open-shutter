@@ -371,7 +371,7 @@ private struct ScheduleFace: View {
                         .font(.system(size: 11, weight: .regular))
                     Text(text)
                         .font(.system(size: 10 * scale, weight: .medium).monospacedDigit())
-                        .contentTransition(.numericText())
+                        .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
                 }
             }
         }
@@ -386,7 +386,7 @@ private struct ScheduleFace: View {
                 .font(.system(size: 8, weight: .medium))
             Text(text)
                 .font(.system(size: 9.5 * scale, weight: .medium).monospacedDigit())
-                .contentTransition(.numericText())
+                .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
         }
     }
 }
@@ -500,7 +500,7 @@ private struct FormatFace: View {
         VStack(spacing: 0) {
             Text(type)
                 .font(Theme.chipFont.weight(.medium))
-                .contentTransition(.numericText())
+                .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
             if let detail {
                 Text(detail)
                     .font(.system(size: 8 * scale, weight: .medium))

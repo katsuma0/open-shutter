@@ -322,8 +322,8 @@ struct SettingsTileFace: View {
                         .foregroundStyle(valueColor)
                         .lineLimit(2)
                         .minimumScaleFactor(0.7)
-                        .contentTransition(.numericText())
-                        .animation(Theme.Motion.roll, value: value)
+                        .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .numericText())
+                        .animation(AppearanceStore.shared.reduceMotion ? nil : Theme.Motion.roll, value: value)
                 } else {
                     TileValue(value, tone: tone, rolls: rolls)
                 }
