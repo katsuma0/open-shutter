@@ -611,6 +611,11 @@ extension CameraService {
                 // Built before the session runs, so the photo pipeline is never started only to be torn down.
                 applyVideoTopology(settings.video, audio: audio)
             }
+        } else if settings.mode != .video, case .video = topology, activeCamera != nil {
+            // A mode picked while the camera was stopped (a Night widget or control, under the gallery or on the way
+            // back) never reached the session. The photo setup comes back before it runs, so the microphone and the
+            // movie output never start.
+            applyPhotoTopology()
         }
         observeSessionIfNeeded()
         if !session.isRunning {
@@ -2024,6 +2029,13 @@ extension CameraService {
             publishSnapshot(then: completion)
             return
         }
+        applyPhotoTopology()
+        publishSnapshot(then: completion)
+    }
+
+    /// Takes the session from VIDEO's setup back to the photo one. Called outside a configuration block, as it opens
+    /// its own.
+    nonisolated private func applyPhotoTopology() {
         if recorder.isRecording {
             recorder.stop()
         }
@@ -2053,7 +2065,6 @@ extension CameraService {
         configureVideoDataConnection()
         session.commitConfiguration()
         reapplyDeviceState()
-        publishSnapshot(then: completion)
     }
 
     /// Inside begin/commitConfiguration. Picks the format for the settings (or the nearest one the camera

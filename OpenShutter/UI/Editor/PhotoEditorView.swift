@@ -49,11 +49,16 @@ struct PhotoEditorView: View {
         .statusBarHidden(true)
         // A swipe that closes the cover would lose the edit, or leave a save running behind it.
         .interactiveDismissDisabled(session.hasChanges || session.activity != nil)
+        // The same rule keeps a widget or a control from closing the gallery over the edit.
+        .onChange(of: session.hasChanges || session.activity != nil, initial: true) { _, held in
+            library.editorHoldsEdit = held
+        }
         .task {
             await session.load()
         }
         .onDisappear {
             session.close()
+            library.editorHoldsEdit = false
         }
         .confirmationDialog("Discard changes?", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) {

@@ -107,6 +107,8 @@ final class CameraModel {
         }
     }
     var isDrawerOpen = false
+    /// Counts the times a widget or a control called the camera to the front, for a sheet the model doesn't present.
+    var frontRequests = 0
     /// Shown when the shutter is pressed while the app may not add to Photos.
     var isPhotosAccessAlertShown = false
     /// The gallery is up (the editor opens inside it). The camera stops under it (updateGalleryPause).
@@ -969,6 +971,18 @@ final class CameraModel {
     /// The carousel's pick. NIGHT opens the night shot or the long exposure scene used there last.
     func selectCarouselMode(_ mode: CaptureMode) {
         setMode(mode == .night ? lastNightFamilyMode : mode)
+    }
+
+    /// NIGHT asked for by a Lock Screen widget, a control or the Action button. Unlike the carousel, those can't be
+    /// dimmed while a shot, a sequence or a save runs, so a refusal says why, as recallSetup's does. A NIGHT or long
+    /// exposure scene already up stays.
+    func openNightFromShortcut() {
+        guard settings.mode.carouselMode != .night else { return }
+        guard canChangeMode else {
+            noteModeChangeRefused()
+            return
+        }
+        selectCarouselMode(.night)
     }
 
     // MARK: - Mode and lens

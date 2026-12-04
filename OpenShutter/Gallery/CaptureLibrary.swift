@@ -50,6 +50,9 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
     @ObservationIgnored private var fetchAgain = false
     /// Raised when access is lost, so a fetch still running then is thrown away.
     @ObservationIgnored private var fetchGeneration = 0
+    /// The editor holds an edit, or a save of one is running. A widget or a control that opens the camera closes the
+    /// gallery, which would lose that edit, so it leaves the gallery up then.
+    @ObservationIgnored var editorHoldsEdit = false
     /// What the applied fetch asked for, so a photo saved after it isn't mistaken for a deleted one.
     @ObservationIgnored private var fetchedIDs: Set<String> = []
     /// Deleted in the gallery during this run. They stay in the list, so a photo restored from Recently Deleted

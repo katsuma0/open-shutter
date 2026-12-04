@@ -146,6 +146,8 @@ final class SimulatedCamera: CameraBackend {
 
     func start(settings: CameraSettings) async {
         mirrorFrontPhotos = settings.capture.mirrorFront
+        // As the real camera does: a mode picked while stopped (the Night widget) leaves VIDEO's setup behind.
+        if settings.mode != .video { videoSettings = nil }
         if activeLensID == nil {
             lenses = SimulatedLens.catalog.map(\.info)
             lensPresets = SimulatedLens.presets

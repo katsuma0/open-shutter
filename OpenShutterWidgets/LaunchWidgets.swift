@@ -86,7 +86,9 @@ struct LaunchWidgetView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .accessibilityElement(children: .combine)
+            // Combined, VoiceOver would read the symbol's name before the two lines.
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(spokenName)
         default:
             // The inline size, the only other one these widgets offer. It shares a line with the date, so a long
             // name gives way to a short one.

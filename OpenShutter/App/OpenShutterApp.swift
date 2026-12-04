@@ -13,14 +13,15 @@ struct OpenShutterApp: App {
         }
         let model = CameraModel(backend: OpenShutterApp.makeBackend())
         _model = State(initialValue: model)
-        // A Lock Screen widget or a control opened the app, so the camera comes to the front. The gallery stays, as
-        // its editor may hold changes, and a NIGHT already up keeps its long exposure scene.
+        // A Lock Screen widget or a control opened the app, so the camera comes to the front. The gallery closes too,
+        // unless its editor holds an edit that closing would lose, and a timer sheet with a draft stays the same way.
+        // A NIGHT already up keeps its long exposure scene.
         ShutterRoute.handler = { route in
             model.isSettingsPresented = false
             model.isDrawerOpen = false
-            if route == .night, model.settings.mode.carouselMode != .night {
-                model.selectCarouselMode(.night)
-            }
+            model.frontRequests &+= 1
+            if !model.library.editorHoldsEdit { model.isReviewPresented = false }
+            if route == .night { model.openNightFromShortcut() }
         }
     }
 
