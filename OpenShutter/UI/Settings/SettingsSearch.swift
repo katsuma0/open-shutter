@@ -22,6 +22,8 @@ struct SettingsSearchEntry: Identifiable {
     let keywords: [String]
     let target: Target
     var requirement: Requirement? = nil
+    /// The tile's picker opens with its text field ready to type, as Custom ratio's long side does.
+    var focusesField = false
 
     var id: String { "\(title)|\(place)" }
 
@@ -104,8 +106,9 @@ extension SettingsSearchEntry {
     }
 
     private static func tile(_ item: SettingsItem, _ title: String, _ keywords: [String] = [],
-                             requirement: Requirement? = nil) -> SettingsSearchEntry {
-        SettingsSearchEntry(title: title, keywords: keywords, target: .tile(item), requirement: requirement)
+                             requirement: Requirement? = nil, focusesField: Bool = false) -> SettingsSearchEntry {
+        SettingsSearchEntry(title: title, keywords: keywords, target: .tile(item), requirement: requirement,
+                            focusesField: focusesField)
     }
 
     private static func page(_ page: SettingsPage, _ title: String, _ keywords: [String] = [],
@@ -124,7 +127,7 @@ extension SettingsSearchEntry {
         tile(.setup(1), "C2", setupWords),
         tile(.setup(2), "C3", setupWords),
         tile(.aspect, "Aspect ratio", ["crop", "shape", "4:3", "16:9", "square", "1:1"]),
-        tile(.aspect, "Custom ratio", ["aspect", "cinema"]),
+        tile(.aspect, "Custom ratio", ["aspect", "cinema"], focusesField: true),
         tile(.format, "Format", ["HEIF", "HEIC", "JPEG", "PNG", "TIFF", "file", "RAW only", "lossless"]),
         tile(.quality, "Quality", ["compression"]),
         tile(.raw, "RAW", ["ProRAW", "DNG"]),

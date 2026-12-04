@@ -46,7 +46,7 @@ extension Theme {
         static let pressScale: CGFloat = 0.96
         /// The least a tile is tall, so a row of short values still makes a comfortable target.
         static let minHeight: CGFloat = 64
-        /// The label over a value, set in spaced small capitals (tileLabel()).
+        /// The label over a value, set in spaced small capitals below the accessibility text sizes (tileLabel()).
         static let labelFont = Font.caption2.weight(.semibold)
         /// The value: digits monospaced, so a number rolls in place.
         static let valueFont = Font.title3.weight(.semibold).monospacedDigit()
@@ -139,15 +139,11 @@ struct TileValue: View {
 
 extension View {
     /// A tile's label: small, in spaced capitals, gray, or in the accent while `isLit`, as an open tile's name is
-    /// with its well. Up to two lines, so a long name wraps rather than clips.
+    /// with its well. Up to two lines, so a long name wraps rather than clips. At the accessibility text sizes it is
+    /// written as it is spelled, unspaced, on as many lines as it takes, so a long name is read in full.
     @MainActor
     func tileLabel(isLit: Bool = false) -> some View {
-        font(Theme.Tile.labelFont)
-            .tracking(Theme.smallCapsTracking)
-            .textCase(.uppercase)
-            .foregroundStyle(isLit ? Theme.accent : Theme.secondaryText)
-            .lineLimit(2)
-            .minimumScaleFactor(0.85)
+        modifier(TileLabelModifier(isLit: isLit))
     }
 
     /// A tile's well: the fill, the accent's wash while `isActive`, and the rim Increase Contrast asks for. The wash
@@ -169,6 +165,25 @@ extension View {
             shape.strokeBorder(Theme.Tile.edge(isActive: isActive), lineWidth: 1)
                 .opacity(strength)
         }
+    }
+}
+
+/// tileLabel(): spaced capitals give way to the name as it is spelled at the accessibility text sizes, where capitals
+/// spread across a narrow column would cut a long name short.
+private struct TileLabelModifier: ViewModifier {
+    let isLit: Bool
+
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    func body(content: Content) -> some View {
+        let large = typeSize.isAccessibilitySize
+        content
+            .font(Theme.Tile.labelFont)
+            .tracking(large ? 0 : Theme.smallCapsTracking)
+            .textCase(large ? nil : .uppercase)
+            .foregroundStyle(isLit ? Theme.accent : Theme.secondaryText)
+            .lineLimit(large ? nil : 2)
+            .minimumScaleFactor(large ? 1 : 0.85)
     }
 }
 

@@ -231,23 +231,28 @@ private struct AboutTiles: View {
     }()
 }
 
-/// Reset all settings, after a question. Photos, the custom setups and the accessibility options stay.
+/// Reset all settings, after a question. Photos, the custom setups and the accessibility options stay. The values
+/// ease back together, and the tile answers with Done for a moment.
 private struct ResetTile: View {
     let model: CameraModel
 
     @Environment(SettingsMenuState.self) private var menu
     @State private var isConfirming = false
+    /// Done in place of All settings, for a moment after a reset.
+    @State private var didReset = false
+    @State private var doneBeat: Task<Void, Never>?
 
     var body: some View {
         Button {
             isConfirming = true
         } label: {
-            SettingsTileFace(item: .reset, label: "Reset", value: "All settings", tone: .plain,
-                             valueColor: Theme.recording)
+            SettingsTileFace(item: .reset, label: "Reset", value: didReset ? "Done" : "All settings", tone: .plain,
+                             valueColor: didReset ? Theme.primaryText : Theme.recording)
         }
         .buttonStyle(TilePressStyle())
         .id(SettingsItem.reset)
         .accessibilityLabel("Reset all settings")
+        .accessibilityValue(didReset ? "Done" : "")
         .accessibilityHint("Asks before it resets.")
         .settingsRevealFocus(.reset)
         .confirmationDialog("Reset all settings?", isPresented: $isConfirming, titleVisibility: .visible) {
@@ -256,30 +261,47 @@ private struct ResetTile: View {
         } message: {
             Text("Photos, custom setups and accessibility options are kept.")
         }
+        .onDisappear {
+            doneBeat?.cancel()
+            doneBeat = nil
+            didReset = false
+        }
     }
 
     private func resetAll() {
         let formats = model.capabilities.formats
         menu.close()
-        model.updateSettings { settings in
-            // The look and the button mapping start over with the rest. The interface options stay where they are,
-            // because updateSettings keeps them.
-            var fresh = CameraSettings.default
-            // Accessibility options are what someone needs to use the app at all, so a reset never takes them away.
-            fresh.accessibility = settings.accessibility
-            // The setups are the person's own work, kept to come back to: a reset of the camera leaves them.
-            fresh.setups = settings.setups
-            // Mode, lens and zoom say where the camera is, not how it is set up; resetting them would make the
-            // preview jump to another lens behind the sheet.
-            fresh.mode = settings.mode
-            fresh.lensID = settings.lensID
-            fresh.zoom = settings.zoom
-            // The default 4K 30 isn't on every lens, and the saved values should say what VIDEO really records.
-            fresh.video = VideoFormatChoices.fitted(fresh.video, formats: formats)
-            settings = fresh
+        // One change, so every value on the tabs and the accent ease back together.
+        withAnimation(Theme.Motion.rows) {
+            model.updateSettings { settings in
+                // The look and the button mapping start over with the rest. The interface options stay where they
+                // are, because updateSettings keeps them.
+                var fresh = CameraSettings.default
+                // Accessibility options are what someone needs to use the app at all, so a reset never takes them
+                // away.
+                fresh.accessibility = settings.accessibility
+                // The setups are the person's own work, kept to come back to: a reset of the camera leaves them.
+                fresh.setups = settings.setups
+                // Mode, lens and zoom say where the camera is, not how it is set up; resetting them would make the
+                // preview jump to another lens behind the sheet.
+                fresh.mode = settings.mode
+                fresh.lensID = settings.lensID
+                fresh.zoom = settings.zoom
+                // The default 4K 30 isn't on every lens, and the saved values should say what VIDEO really records.
+                fresh.video = VideoFormatChoices.fitted(fresh.video, formats: formats)
+                settings = fresh
+            }
         }
         // An open dial would keep editing a value that just went back to auto, or a tint that no longer applies.
         model.activeDial = nil
         Haptics.success()
+        // Done rolls in on the tile, then All settings rolls back.
+        doneBeat?.cancel()
+        didReset = true
+        doneBeat = Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(1500))
+            guard !Task.isCancelled else { return }
+            didReset = false
+        }
     }
 }

@@ -234,6 +234,9 @@ final class SettingsMenuState {
     private(set) var expanded: SettingsItem? = nil
     /// The tile a search led to, lit for a moment.
     private(set) var pulse: SettingsPulse? = nil
+    /// A tile whose picker holds a text field that takes the keyboard once it is there: the Aspect ratio tile's long
+    /// side, for the camera's Custom… and the Custom ratio search. The field takes it once (takeFieldFocus(_:)).
+    private(set) var fieldFocus: SettingsItem? = nil
 
     /// Where the pager is, in pages: 0 with Shoot in place, 5 with Setup, and between while a page slides. The light
     /// over the tabs follows it, so it moves with a finger rather than after the page lands. Only the tab bar reads
@@ -260,43 +263,44 @@ final class SettingsMenuState {
     /// Settings opens on the tab it was closed on, while the app runs, as a camera's menu does.
     private static var lastTab: SettingsTab = .shoot
     /// A tile the next Settings opens on, with its picker open and lit, once. The camera's aspect strip sends its
-    /// Custom… here, as the side fields are in the Aspect ratio tile's picker.
+    /// Custom… here, as the side fields are in the Aspect ratio tile's picker. The sheet takes it as it appears
+    /// (takeNextReveal()) rather than a menu as it is made: a copy of the sheet made and thrown away would use it up.
     static var nextReveal: SettingsItem?
 
     init() {
-        if let item = Self.nextReveal {
-            // Set in init, so the tab shows no slide and plays no tick.
-            Self.nextReveal = nil
-            Self.lastTab = item.tab
-            tab = item.tab
-            expanded = item
-            pulse = SettingsPulse(item: item)
-        } else {
-            tab = Self.lastTab
-        }
+        tab = Self.lastTab
         // The light starts on the tab, with nothing to slide from.
         placeLight(on: tab)
+    }
+
+    /// The tile the camera asked the next Settings to open on, handed over once.
+    static func takeNextReveal() -> SettingsItem? {
+        defer { nextReveal = nil }
+        return nextReveal
     }
 
     func isOpen(_ item: SettingsItem) -> Bool { expanded == item }
 
     /// A tap on a tile with choices: its picker grows out of it, or folds back into it. Another open one folds away.
     func toggle(_ item: SettingsItem) {
+        dropFieldFocus()
         withAnimation(Theme.Motion.grow) {
             expanded = expanded == item ? nil : item
         }
     }
 
     func close() {
+        dropFieldFocus()
         guard expanded != nil else { return }
         withAnimation(Theme.Motion.grow) { expanded = nil }
     }
 
     /// A search result: the tile's tab, its picker open where it has one, and a brief light on the tile. The tab
     /// changes without a slide, behind the search that is closing, and ticks if it is another tab, as a tap there
-    /// would.
-    func reveal(_ item: SettingsItem, opening: Bool) {
-        if item.tab != tab { Haptics.tick() }
+    /// would. With `focusesField`, a text field in the picker takes the keyboard once it is there. Without `ticks`,
+    /// as the sheet comes up on a tile, there is no change of tab to feel.
+    func reveal(_ item: SettingsItem, opening: Bool, focusesField: Bool = false, ticks: Bool = true) {
+        if ticks, item.tab != tab { Haptics.tick() }
         var instant = Transaction(animation: nil)
         instant.disablesAnimations = true
         withTransaction(instant) {
@@ -305,7 +309,23 @@ final class SettingsMenuState {
             // The tab's light is already in place when the search has faded.
             placeLight(on: item.tab)
         }
+        let field: SettingsItem? = opening && focusesField ? item : nil
+        if fieldFocus != field { fieldFocus = field }
         pulse = SettingsPulse(item: item)
+    }
+
+    /// Whether the picker of `item` was asked to put its field in focus. Answering yes spends the request, so the
+    /// field takes the keyboard once.
+    func takeFieldFocus(_ item: SettingsItem) -> Bool {
+        guard fieldFocus == item else { return false }
+        fieldFocus = nil
+        return true
+    }
+
+    /// A tap moves on from a field a reveal asked for, so a picker opened by hand never raises the keyboard. Written
+    /// only when set, as every write redraws whoever reads it.
+    private func dropFieldFocus() {
+        if fieldFocus != nil { fieldFocus = nil }
     }
 
     /// The light has gone out. A newer search's pulse stays.

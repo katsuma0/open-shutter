@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 import CameraCore
 
 // The camera menu's parts: tiles in a grid under small caps headers, each a label over its value, and the picker
@@ -283,6 +284,9 @@ struct SettingsTabBar: View {
                 tabButton(tab, isLit: tab.rawValue == lit)
             }
         }
+        // A tab bar to VoiceOver, so each tab reads as "Shoot, tab, 1 of 6".
+        .accessibilityElement(children: .contain)
+        .accessibilityAddTraits(.isTabBar)
         // One wash for the row, a tab wide, as far along as the pages are.
         .background {
             GeometryReader { proxy in
@@ -442,9 +446,11 @@ private struct SettingsTilePulse: ViewModifier {
 }
 
 /// Moves VoiceOver to the tile a search led to. Its light is hidden from VoiceOver, and without this the focus
-/// stays at the top of the sheet. On the tile's own element, which its face is merged into.
+/// stays at the top of the sheet. On the tile's own element, which its face is merged into. A tile whose picker the
+/// search opened leaves the focus to the picker, which moves it to the value in force.
 private struct SettingsTileRevealFocus: ViewModifier {
     let item: SettingsItem
+    let isOpen: Bool
 
     /// Optional, as SettingsTilePulse has it.
     @Environment(SettingsMenuState.self) private var menu: SettingsMenuState?
@@ -455,7 +461,7 @@ private struct SettingsTileRevealFocus: ViewModifier {
         content
             .accessibilityFocused($isFocused)
             .task(id: pulse) {
-                guard pulse != nil else { return }
+                guard pulse != nil, !isOpen else { return }
                 // Once the page has scrolled to it, as the light comes on: VoiceOver can't move to a tile still off
                 // screen.
                 try? await Task.sleep(for: .milliseconds(380))
@@ -466,9 +472,10 @@ private struct SettingsTileRevealFocus: ViewModifier {
 }
 
 extension View {
-    /// VoiceOver goes to this tile when a search leads to it. After the tile's accessibility modifiers.
-    func settingsRevealFocus(_ item: SettingsItem) -> some View {
-        modifier(SettingsTileRevealFocus(item: item))
+    /// VoiceOver goes to this tile when a search leads to it, or, while `isOpen`, to the value in force in its
+    /// picker, which the picker sees to. After the tile's accessibility modifiers.
+    func settingsRevealFocus(_ item: SettingsItem, isOpen: Bool = false) -> some View {
+        modifier(SettingsTileRevealFocus(item: item, isOpen: isOpen))
     }
 }
 
@@ -607,7 +614,7 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
         .accessibilityLabel(spoken ?? label)
         .accessibilityValue(note.map { "\(value), \($0)" } ?? value)
         .accessibilityHint(hint ?? defaultHint(isOpen: isOpen))
-        .settingsRevealFocus(item)
+        .settingsRevealFocus(item, isOpen: isOpen)
         // Swipe up or down steps through the choices without opening the picker, while the tile can act.
         .accessibilityAdjustableAction { direction in
             guard isEnabled, let index = options.firstIndex(of: selection) else { return }
@@ -623,7 +630,9 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
 
         if isOpen {
             SettingsTilePanel(item: item) {
-                SettingsChoiceStrip(options: options, selection: selection, title: title) { pick($0) }
+                // VoiceOver goes to the value in force, unless a field in the picker is about to take the keyboard.
+                SettingsChoiceStrip(options: options, selection: selection, title: title,
+                                    takesFocus: menu.fieldFocus != item) { pick($0) }
                 if let line = detail {
                     Text(line)
                         .font(.footnote)
@@ -709,21 +718,33 @@ struct SettingsTilePanel<Content: View>: View {
 }
 
 /// Every choice in one strip: equal segments when they fit across, else a row of values that scrolls, the chosen
-/// one brought to the middle. The chosen value is in the accent with its glow, on a wash that slides to the next.
+/// one brought to the middle. The chosen value is in the accent with its glow, on a wash that slides to the next. At
+/// the accessibility text sizes the choices stand one under another instead, each as wide as the picker: a strip
+/// there shows one or two values at a time and scrolls inside the page's own swipe.
 struct SettingsChoiceStrip<Value: Hashable>: View {
     let options: [Value]
     let selection: Value
     let title: (Value) -> String
+    /// VoiceOver moves to the value in force as the picker opens. Off where a field in the picker takes the keyboard.
+    var takesFocus = true
     let onSelect: (Value) -> Void
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
-        if options.count <= 5 {
+        if typeSize.isAccessibilitySize {
+            SettingsChoiceRows(options: options, selection: selection, title: title, takesFocus: takesFocus,
+                               onSelect: onSelect)
+        } else if options.count <= 5 {
             ViewThatFits(in: .horizontal) {
-                SettingsSegments(options: options, selection: selection, title: title, onSelect: onSelect)
-                SettingsValueStrip(options: options, selection: selection, title: title, onSelect: onSelect)
+                SettingsSegments(options: options, selection: selection, title: title, takesFocus: takesFocus,
+                                 onSelect: onSelect)
+                SettingsValueStrip(options: options, selection: selection, title: title, takesFocus: takesFocus,
+                                   onSelect: onSelect)
             }
         } else {
-            SettingsValueStrip(options: options, selection: selection, title: title, onSelect: onSelect)
+            SettingsValueStrip(options: options, selection: selection, title: title, takesFocus: takesFocus,
+                               onSelect: onSelect)
         }
     }
 }
@@ -733,9 +754,11 @@ private struct SettingsSegments<Value: Hashable>: View {
     let options: [Value]
     let selection: Value
     let title: (Value) -> String
+    let takesFocus: Bool
     let onSelect: (Value) -> Void
 
     @Namespace private var thumb
+    @AccessibilityFocusState private var focus: Value?
 
     var body: some View {
         HStack(spacing: 2) {
@@ -763,11 +786,16 @@ private struct SettingsSegments<Value: Hashable>: View {
                 }
                 .buttonStyle(TilePressStyle())
                 .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                .accessibilityFocused($focus, equals: option)
             }
         }
         .padding(3)
         .background(Theme.Tile.trackFill, in: Capsule())
         .animation(Theme.Motion.roll, value: selection)
+        .onAppear {
+            guard takesFocus else { return }
+            SettingsPickerFocus.moveSoon { focus = selection }
+        }
     }
 }
 
@@ -778,9 +806,11 @@ private struct SettingsValueStrip<Value: Hashable>: View {
     let options: [Value]
     let selection: Value
     let title: (Value) -> String
+    let takesFocus: Bool
     let onSelect: (Value) -> Void
 
     @Namespace private var lit
+    @AccessibilityFocusState private var focus: Value?
 
     var body: some View {
         ScrollViewReader { proxy in
@@ -813,6 +843,7 @@ private struct SettingsValueStrip<Value: Hashable>: View {
                         .buttonStyle(TilePressStyle())
                         .id(option)
                         .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                        .accessibilityFocused($focus, equals: option)
                     }
                 }
                 .animation(Theme.Motion.roll, value: selection)
@@ -821,6 +852,10 @@ private struct SettingsValueStrip<Value: Hashable>: View {
             .contentMargins(.horizontal, Theme.Tile.padding, for: .scrollContent)
             .onAppear {
                 proxy.scrollTo(selection, anchor: .center)
+                // Scrolled there first, so VoiceOver finds the value on screen.
+                if takesFocus {
+                    SettingsPickerFocus.moveSoon { focus = selection }
+                }
             }
             .onChange(of: selection) { _, chosen in
                 withAnimation(Theme.Motion.roll) { proxy.scrollTo(chosen, anchor: .center) }
@@ -836,6 +871,72 @@ private struct SettingsValueStrip<Value: Hashable>: View {
         }
         // Out to the picker's edges, so the values scroll under them rather than stopping short.
         .padding(.horizontal, -Theme.Tile.padding)
+    }
+}
+
+/// The choices one under another, each as wide as the picker with its name leading and wrapping whole, for the
+/// accessibility text sizes. The chosen one is lit, its wash sliding to the next as the segments' does, in one track
+/// as theirs is.
+private struct SettingsChoiceRows<Value: Hashable>: View {
+    let options: [Value]
+    let selection: Value
+    let title: (Value) -> String
+    let takesFocus: Bool
+    let onSelect: (Value) -> Void
+
+    @Namespace private var lit
+    @AccessibilityFocusState private var focus: Value?
+
+    var body: some View {
+        VStack(spacing: 2) {
+            ForEach(options, id: \.self) { option in
+                let isOn = option == selection
+                Button {
+                    onSelect(option)
+                } label: {
+                    Text(title(option))
+                        .font(Theme.Tile.choiceFont)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .foregroundStyle(isOn ? Theme.accent : Theme.primaryText)
+                        .accentGlow(isOn)
+                        .padding(.horizontal, 14)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                        .background {
+                            if isOn {
+                                RoundedRectangle(cornerRadius: Theme.Radius.tile - 3, style: .continuous)
+                                    .fill(Theme.Tile.activeFill)
+                                    .matchedGeometryEffect(id: "lit", in: lit)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(TilePressStyle())
+                .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                .accessibilityFocused($focus, equals: option)
+            }
+        }
+        .padding(3)
+        .background(Theme.Tile.trackFill, in: RoundedRectangle(cornerRadius: Theme.Radius.tile, style: .continuous))
+        .animation(Theme.Motion.roll, value: selection)
+        .onAppear {
+            guard takesFocus else { return }
+            SettingsPickerFocus.moveSoon { focus = selection }
+        }
+    }
+}
+
+/// VoiceOver goes to the value in force as a picker opens, as the camera's strips take it there (CameraValueStrip).
+/// Only while VoiceOver runs, and once the picker has grown in: VoiceOver can't move to a value not yet on screen.
+@MainActor
+private enum SettingsPickerFocus {
+    static func moveSoon(_ move: @escaping @MainActor () -> Void) {
+        guard UIAccessibility.isVoiceOverRunning else { return }
+        Task { @MainActor in
+            try? await Task.sleep(for: .milliseconds(350))
+            move()
+        }
     }
 }
 
@@ -862,6 +963,8 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
     let extra: Extra
 
     @Environment(SettingsMenuState.self) private var menu
+    /// The swatch VoiceOver is on, moved to the color in force as the picker opens.
+    @AccessibilityFocusState private var focus: Choice?
 
     init(_ item: SettingsItem, _ label: String, options: [Choice], selection: Choice,
          name: @escaping (Choice) -> String, color: @escaping (Choice) -> Color, tone: TileTone,
@@ -900,7 +1003,7 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
         .accessibilityLabel(label)
         .accessibilityValue(note.map { "\(value), \($0)" } ?? value)
         .accessibilityHint(isOpen ? "Hides the colors." : "Shows the colors.")
-        .settingsRevealFocus(item)
+        .settingsRevealFocus(item, isOpen: isOpen)
         .accessibilityAdjustableAction { direction in
             guard isEnabled, let index = options.firstIndex(of: selection) else { return }
             switch direction {
@@ -928,7 +1031,11 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
                         .buttonStyle(TilePressStyle())
                         .accessibilityLabel(name(option))
                         .accessibilityAddTraits(isOn ? [.isSelected] : [])
+                        .accessibilityFocused($focus, equals: option)
                     }
+                }
+                .onAppear {
+                    SettingsPickerFocus.moveSoon { focus = selection }
                 }
                 extra
             }
@@ -1023,7 +1130,8 @@ struct SettingsWideButton: View {
     }
 }
 
-/// A button in a tile's picker: a capsule, filled with the accent for the step the picker is for.
+/// A button in a tile's picker: a capsule, filled with the accent for the step the picker is for. A new title rolls
+/// in, as a value does: Saved after a save, a question where a step asks first.
 struct SettingsPanelButton: View {
     enum Role {
         case standard, prominent, destructive
@@ -1031,26 +1139,39 @@ struct SettingsPanelButton: View {
 
     let title: String
     var role: Role = .standard
+    /// The longest title the button takes in turn. It is measured by that one, so a row of buttons never drops to a
+    /// column as a title grows.
+    var reserving: String? = nil
     let action: () -> Void
 
-    init(_ title: String, role: Role = .standard, action: @escaping () -> Void) {
+    init(_ title: String, role: Role = .standard, reserving: String? = nil, action: @escaping () -> Void) {
         self.title = title
         self.role = role
+        self.reserving = reserving
         self.action = action
     }
 
     var body: some View {
         Button(action: action) {
-            Text(title)
-                .font(Theme.Tile.choiceFont)
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .foregroundStyle(foreground)
-                .padding(.horizontal, 16)
-                // Buttons side by side share their row.
-                .frame(maxWidth: .infinity, minHeight: 44)
-                .background(role == .prominent ? Theme.accent : Theme.Tile.trackFill, in: Capsule())
-                .contentShape(Capsule())
+            ZStack {
+                if let reserving {
+                    Text(reserving)
+                        .hidden()
+                        .accessibilityHidden(true)
+                }
+                Text(title)
+                    .foregroundStyle(foreground)
+                    .contentTransition(.numericText())
+                    .animation(Theme.Motion.roll, value: title)
+            }
+            .font(Theme.Tile.choiceFont)
+            .lineLimit(1)
+            .minimumScaleFactor(0.7)
+            .padding(.horizontal, 16)
+            // Buttons side by side share their row.
+            .frame(maxWidth: .infinity, minHeight: 44)
+            .background(role == .prominent ? Theme.accent : Theme.Tile.trackFill, in: Capsule())
+            .contentShape(Capsule())
         }
         .buttonStyle(TilePressStyle())
     }

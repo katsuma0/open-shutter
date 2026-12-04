@@ -76,6 +76,12 @@ struct SettingsView: View {
             if locationAccess == nil {
                 locationAccess = LocationPermissionWatcher()
             }
+            // The camera's Custom… lands on the Aspect ratio tile, ready to type the long side. Taken here rather
+            // than as the menu is made, since a copy of this view made and thrown away would use it up. In place
+            // before the sheet is up, so there is no slide to show and no tick to feel.
+            if let item = SettingsMenuState.takeNextReveal() {
+                menu.reveal(item, opening: true, focusesField: true, ticks: false)
+            }
         }
     }
 
@@ -88,10 +94,11 @@ struct SettingsView: View {
     }
 
     /// A result with a tile: the search closes on the tile's tab, which scrolls to the tile and lights it, with its
-    /// picker open where it has one, so the value in use is lit and the next is one tap away.
+    /// picker open where it has one, so the value in use is lit and the next is one tap away. Custom ratio goes on to
+    /// the long side's field, ready to type.
     private func reveal(_ entry: SettingsSearchEntry) {
         guard case .tile(let item) = entry.target else { return }
-        menu.reveal(item, opening: item.hasPicker)
+        menu.reveal(item, opening: item.hasPicker, focusesField: entry.focusesField)
         query = ""
         isSearching = false
     }
