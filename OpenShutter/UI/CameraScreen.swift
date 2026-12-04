@@ -755,7 +755,9 @@ private struct ToastLayer: View {
     }
 }
 
-private struct ToastCapsule: View {
+/// A short message in a glass capsule: the camera's toasts, and the gallery viewer's note after Save as copy, so the
+/// two say things the same way.
+struct ToastCapsule: View {
     let toast: Toast
     let lineLimit: Int
 

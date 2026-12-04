@@ -107,7 +107,7 @@ struct GalleryAccessView: View {
     }
 }
 
-/// The one-line note over the grid in limited mode, with the way to share more photos.
+/// The one-line note under the grid in limited mode, beside the count, with the way to share more photos.
 struct LimitedAccessBanner: View {
     /// Photos taken here that the limited selection leaves out.
     let missingCount: Int

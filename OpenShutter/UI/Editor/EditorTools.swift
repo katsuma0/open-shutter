@@ -472,7 +472,9 @@ private struct LookButton: View, Equatable {
 
 /// The crop shapes, centred on the picture. Free-form handles come later.
 private enum CropPreset: CaseIterable, Identifiable {
-    case original, square, fourThree, threeTwo, sixteenNine
+    /// The photo's own shape, uncropped. Called Full: in the editor, Original means only the photo before the edit.
+    case original
+    case square, fourThree, threeTwo, sixteenNine
 
     var id: Self { self }
 
@@ -489,7 +491,7 @@ private enum CropPreset: CaseIterable, Identifiable {
     /// "4:3" lying, "3:4" standing.
     func title(portrait: Bool) -> String {
         switch self {
-        case .original: return "Original"
+        case .original: return "Full"
         case .square: return "Square"
         case .fourThree: return portrait ? "3:4" : "4:3"
         case .threeTwo: return portrait ? "2:3" : "3:2"
@@ -499,7 +501,7 @@ private enum CropPreset: CaseIterable, Identifiable {
 
     var spokenTitle: String {
         switch self {
-        case .original: return "Original"
+        case .original: return "Full"
         case .square: return "Square"
         case .fourThree: return "4 by 3"
         case .threeTwo: return "3 by 2"

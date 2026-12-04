@@ -18,9 +18,10 @@ public struct EditRecipe: Codable, Hashable, Sendable {
 
         public var id: String { rawValue }
 
+        /// The plain look is None: in the editor, Original means only the photo before the edit.
         public var title: String {
             switch self {
-            case .none: return "Original"
+            case .none: return "None"
             case .mono: return "Mono"
             case .tonal: return "Tonal"
             case .noir: return "Noir"

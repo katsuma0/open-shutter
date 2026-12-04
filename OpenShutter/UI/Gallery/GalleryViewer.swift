@@ -7,7 +7,8 @@ import CameraCore
 /// shows or hides the bars. After a few still seconds they step aside on their own, and zooming in clears them at
 /// once, so the photo gets the whole screen; zooming back out, or lowering the info panel, brings them back. With
 /// Reduce Motion there is no swipe down to the grid, so they stay up until a tap. The back button and a swipe down
-/// lead to the grid. Info, or a swipe up on a photo, raises the info panel under it.
+/// lead to the grid. Info, or a swipe up on a photo, raises the info panel under it. After Save as copy the viewer
+/// moves to the copy, and a short note says it was saved.
 struct GalleryViewer: View {
     let library: CaptureLibrary
     let startID: String
@@ -32,6 +33,13 @@ struct GalleryViewer: View {
     @State private var motion = InfoPanelMotion()
     @State private var facts = PhotoFactsStore()
     @State private var editing: AssetTarget?
+    /// The copy Save as copy just made, until the library lists it and the viewer can move to it. If it never shows
+    /// up, the viewer stays where it is.
+    @State private var pendingCopyID: String?
+    /// The editor saved a copy, so the note says so once the editor has gone.
+    @State private var notesCopy = false
+    /// The short note near the top, after Save as copy.
+    @State private var note: Toast?
     @State private var shareURLs: [URL]?
     @State private var isPreparingShare = false
     /// iOS's own delete confirmation is up, which the bars' wait can't see; hiding under it loses them on Cancel.
@@ -79,6 +87,9 @@ struct GalleryViewer: View {
                                kind: library.entry(for: current.localIdentifier)?.kind, store: facts,
                                manager: library.imageManager)
             }
+        }
+        .overlay(alignment: .top) {
+            noteLayer
         }
         .toolbar {
             ToolbarItem(placement: .principal) {
@@ -129,6 +140,7 @@ struct GalleryViewer: View {
         }
         .onChange(of: assets.map { ObjectIdentifier($0.result) }) {
             keepCurrentPage()
+            landOnCopy()
         }
         .onChange(of: currentID) { _, id in
             isZoomed = false
@@ -149,10 +161,18 @@ struct GalleryViewer: View {
         .onChange(of: isZoomed) { _, zoomed in
             zoomChanged(zoomed)
         }
-        .fullScreenCover(item: $editing) { target in
+        .fullScreenCover(item: $editing, onDismiss: { editorClosed() }) { target in
             // The editor stays dark, like the viewer, even when the grid behind it is light.
-            PhotoEditorView(asset: target.asset, library: library)
-                .preferredColorScheme(.dark)
+            PhotoEditorView(asset: target.asset, library: library) { copyID in
+                copySaved(copyID)
+            }
+            .preferredColorScheme(.dark)
+        }
+        .task(id: note?.id) {
+            guard note != nil else { return }
+            try? await Task.sleep(for: Self.noteTime)
+            guard !Task.isCancelled else { return }
+            note = nil
         }
         .alert(failureTitle, isPresented: failureShown) {
             Button("OK", role: .cancel) {}
@@ -161,12 +181,29 @@ struct GalleryViewer: View {
 
     /// Long enough to reach for a button after a swipe, short enough that the photo is soon left alone.
     private static let chromeIdle = Duration.seconds(3)
+    /// As long as the camera keeps a message up.
+    private static let noteTime = Duration.milliseconds(2200)
 
     // Kept out of the modifier chain: inline, the alert's title and binding take Swift 6.2 about 20 s to type-check.
     private var failureTitle: String { failure ?? "" }
 
     private var failureShown: Binding<Bool> {
         Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })
+    }
+
+    /// The note after Save as copy, near the top as the camera's messages are, in the same capsule. It fades in and
+    /// out and takes no touches.
+    private var noteLayer: some View {
+        ZStack {
+            if let note {
+                ToastCapsule(toast: note, lineLimit: 2)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 10)
+                    .transition(.opacity)
+            }
+        }
+        .animation(Theme.Motion.fade, value: note?.id)
+        .allowsHitTesting(false)
     }
 
     private func pager(_ assets: AssetList) -> some View {
@@ -420,6 +457,35 @@ struct GalleryViewer: View {
                 if !CaptureLibrary.isCancellation(error) { failure = "This couldn't be deleted." }
             }
         }
+    }
+
+    /// Save as copy: the viewer moves to the copy once the library lists it, and the note shows once the editor has
+    /// gone. recordCopy has started a fetch already, which may be done by now, so the library is checked at once.
+    private func copySaved(_ id: String) {
+        pendingCopyID = id
+        notesCopy = true
+        landOnCopy()
+    }
+
+    /// Moves to the copy Save as copy made, as soon as the library lists it: when it is saved, and at each change of
+    /// the assets after that.
+    private func landOnCopy() {
+        guard let id = pendingCopyID, library.assets?.index(of: id) != nil else { return }
+        pendingCopyID = nil
+        withAnimation(Theme.Motion.fade) {
+            currentID = id
+        }
+    }
+
+    /// The editor has gone. After Save as copy the note says so for a moment. VoiceOver hears it too, as the note
+    /// fades before VoiceOver could reach it.
+    private func editorClosed() {
+        guard notesCopy else { return }
+        notesCopy = false
+        let message = "Saved as a copy"
+        // No symbol, so the accent dot leads it, as it does the camera's own words.
+        note = Toast(message: message, symbol: nil)
+        AccessibilityNotification.Announcement(message).post()
     }
 
     /// The page on screen went away (deleted here or in Photos, or no longer shared): its neighbour takes over,

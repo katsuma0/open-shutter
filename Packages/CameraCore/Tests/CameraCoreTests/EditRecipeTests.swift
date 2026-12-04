@@ -377,7 +377,7 @@ final class EditRecipeTests: XCTestCase {
 
     func testLooks() {
         XCTAssertEqual(EditRecipe.Look.allCases.map(\.title),
-                       ["Original", "Mono", "Tonal", "Noir", "Fade", "Chrome", "Process", "Transfer", "Instant"])
+                       ["None", "Mono", "Tonal", "Noir", "Fade", "Chrome", "Process", "Transfer", "Instant"])
         XCTAssertNil(EditRecipe.Look.none.filterName)
         XCTAssertEqual(EditRecipe.Look.allCases.compactMap(\.filterName),
                        ["CIPhotoEffectMono", "CIPhotoEffectTonal", "CIPhotoEffectNoir", "CIPhotoEffectFade",

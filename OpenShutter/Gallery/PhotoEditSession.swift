@@ -261,10 +261,10 @@ final class PhotoEditSession {
     }
 
     /// Saves the edit as a new photo next to this one, which stays as it was, and lists it in the gallery. A Live
-    /// Photo's copy is a still. False when it couldn't be saved.
-    func saveCopy() async -> Bool {
+    /// Photo's copy is a still. The copy's identifier, so the viewer can move to it; nil when it couldn't be saved.
+    func saveCopy() async -> String? {
         guard let input, let url = input.fullSizeImageURL, let context, status == .ready, activity == nil else {
-            return false
+            return nil
         }
         activity = .savingCopy
         defer { activity = nil }
@@ -277,10 +277,10 @@ final class PhotoEditSession {
             }.value
             let identifier = try await Self.addCopy(edit, of: asset)
             library.recordCopy(id: identifier, of: asset)
-            return true
+            return identifier
         } catch {
             Self.log.error("Copy not saved: \(error.localizedDescription, privacy: .public)")
-            return false
+            return nil
         }
     }
 

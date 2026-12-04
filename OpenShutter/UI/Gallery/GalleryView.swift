@@ -60,34 +60,52 @@ private struct GalleryHome: View {
     @State private var selection: Set<String> = []
     /// A share of the selected photos being copied out, for its progress card.
     @State private var sharing: ShareJob?
+    /// The share has run long enough to show its card. A quick one goes straight to the share sheet with no card
+    /// flashing up on the way.
+    @State private var showsShareCard = false
     @State private var shareTask: Task<Void, Never>?
     @State private var shareURLs: [URL]?
     @State private var failure: String?
+    /// The month at the top of the grid while it scrolls, under the title; nil hides it. Read only by the title, so
+    /// a month going by redraws the title and nothing else.
+    @State private var month: String?
+    /// Counts taps on the title. Each one takes the grid back to the newest photo.
+    @State private var newestTaps = 0
 
     var body: some View {
         let access = library.access
         let hasPhotos = !(library.assets?.isEmpty ?? true)
+        let showsCard = sharing != nil && showsShareCard
         Group {
             if access.canRead {
-                GalleryGrid(library: library, zoomSpace: zoomSpace, scrollID: $scrollID, isSelecting: isSelecting,
-                            selection: $selection, onOpen: onOpen, onChangeShared: onChangeShared,
-                            onAction: perform)
+                GalleryGrid(library: library, zoomSpace: zoomSpace, scrollID: $scrollID, month: $month,
+                            newestTaps: newestTaps, isSelecting: isSelecting, selection: $selection, onOpen: onOpen,
+                            onChangeShared: onChangeShared, onAction: perform)
             } else {
                 GalleryAccessView(model: model, library: library)
             }
         }
         .overlay {
-            if let sharing {
+            if let sharing, showsShareCard {
                 ShareProgressCard(job: sharing) {
                     shareTask?.cancel()
                 }
                 .transition(.opacity)
             }
         }
-        .animation(Theme.fade, value: sharing == nil)
-        .navigationTitle(title)
+        .animation(Theme.Motion.fade, value: showsCard)
+        .task(id: sharing?.id) {
+            showsShareCard = false
+            guard sharing != nil else { return }
+            try? await Task.sleep(for: Self.shareCardDelay)
+            guard !Task.isCancelled else { return }
+            showsShareCard = true
+        }
+        // The bar draws GalleryTitle in its place; this one names the way back from a photo.
+        .navigationTitle("Gallery")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
+            titleItem(goesToNewest: access.canRead && hasPhotos)
             // Back is gone while selecting, so a stray tap there doesn't throw the selection away.
             if !isSelecting {
                 ToolbarItem(placement: .topBarLeading) {
@@ -170,16 +188,47 @@ private struct GalleryHome: View {
         }
     }
 
+    /// Long enough for one photo already on the phone to be copied out, so only a slow share shows its card.
+    private static let shareCardDelay = Duration.milliseconds(300)
+
     private var title: String {
         guard isSelecting else { return "Gallery" }
         return selection.isEmpty ? "Select photos" : "\(selection.count) selected"
+    }
+
+    /// The title in the middle of the bar. On iOS 26 it stays off the bar's glass, so it reads as a title though a tap
+    /// on it does something.
+    @ToolbarContentBuilder
+    private func titleItem(goesToNewest: Bool) -> some ToolbarContent {
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) {
+            ToolbarItem(placement: .principal) {
+                titleView(goesToNewest: goesToNewest)
+            }
+            .sharedBackgroundVisibility(.hidden)
+        } else {
+            ToolbarItem(placement: .principal) {
+                titleView(goesToNewest: goesToNewest)
+            }
+        }
+        #else
+        ToolbarItem(placement: .principal) {
+            titleView(goesToNewest: goesToNewest)
+        }
+        #endif
+    }
+
+    private func titleView(goesToNewest: Bool) -> GalleryTitle {
+        let toNewest: (() -> Void)? = goesToNewest ? { newestTaps &+= 1 } : nil
+        return GalleryTitle(title: title, count: selection.count, month: $month, toNewest: toNewest)
     }
 
     private func setSelecting(_ isOn: Bool) {
         if !isOn {
             shareTask?.cancel()
         }
-        withAnimation(Theme.snappy) {
+        // A plain fade, which follows Reduce Motion: the ticks scale in and the wash fades while the cells stay put.
+        withAnimation(Theme.Motion.fade) {
             isSelecting = isOn
             selection = []
         }
@@ -265,5 +314,59 @@ private struct GalleryHome: View {
         PhotosApp.open { opened in
             photosFailed = !opened
         }
+    }
+}
+
+/// The grid's title: "Gallery", or the picks while selecting, whose count rolls as it changes. While the grid scrolls,
+/// the month at the top of the screen shows under it in the dial's spaced capitals. A tap takes the grid back to the
+/// newest photo.
+private struct GalleryTitle: View {
+    let title: String
+    /// The picks, for the way the title's digits roll: up as they grow, down as they shrink.
+    let count: Int
+    @Binding var month: String?
+    /// nil where there is no grid to go back down, and the title is only a title.
+    let toNewest: (() -> Void)?
+
+    var body: some View {
+        if let toNewest {
+            Button(action: toNewest) {
+                label
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Goes to the newest photo.")
+        } else {
+            label
+        }
+    }
+
+    private var label: some View {
+        VStack(spacing: 1) {
+            Text(title)
+                .font(.headline)
+                .foregroundStyle(.primary)
+                .lineLimit(1)
+                .contentTransition(.numericText(value: Double(count)))
+            if let month {
+                Text(month)
+                    .font(.caption2.weight(.semibold))
+                    .tracking(Theme.smallCapsTracking)
+                    .textCase(.uppercase)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    // Rolls as the months go by, as the viewer's count rolls from photo to photo.
+                    .contentTransition(.numericText())
+                    .transition(.opacity)
+                    // The grid's own place, already said by each cell's date.
+                    .accessibilityHidden(true)
+            }
+        }
+        // The innermost animation wins where two values change at once: the month comes and goes with a fade and
+        // rolls in between, and a pick rolls the title.
+        .animation(Theme.Motion.roll, value: title)
+        .animation(Theme.Motion.fade, value: month == nil)
+        .animation(Theme.Motion.roll, value: month)
+        // Two lines have to fit the bar's height.
+        .dynamicTypeSize(...DynamicTypeSize.xLarge)
     }
 }

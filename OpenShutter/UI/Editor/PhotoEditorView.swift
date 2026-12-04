@@ -9,6 +9,8 @@ import CameraCore
 struct PhotoEditorView: View {
     let asset: PHAsset
     let library: CaptureLibrary
+    /// Save as copy hands the new photo's identifier back before the editor closes, so the viewer can move to it.
+    let onCopied: (String) -> Void
 
     @State private var session: PhotoEditSession
     @State private var tab = EditorTab.adjust
@@ -22,9 +24,10 @@ struct PhotoEditorView: View {
     @State private var standIn: UIImage?
     @Environment(\.dismiss) private var dismiss
 
-    init(asset: PHAsset, library: CaptureLibrary) {
+    init(asset: PHAsset, library: CaptureLibrary, onCopied: @escaping (String) -> Void) {
         self.asset = asset
         self.library = library
+        self.onCopied = onCopied
         _session = State(initialValue: PhotoEditSession(asset: asset, library: library))
     }
 
@@ -130,7 +133,8 @@ struct PhotoEditorView: View {
     private func saveCopy() {
         guard session.activity == nil else { return }
         Task {
-            if await session.saveCopy() {
+            if let copyID = await session.saveCopy() {
+                onCopied(copyID)
                 dismiss()
             } else {
                 failure = "The copy couldn't be saved."
@@ -303,11 +307,16 @@ private struct EditorCanvas: View {
             .accessibilityLabel(Text("Photo"))
     }
 
-    /// Down is the original, up is the edit again. Gesture state resets by itself however the touch ends.
+    /// A hold shows the original, and lifting shows the edit again. The hold has to last a moment first, so a stray
+    /// touch, or one that moves before then, never flashes the unedited photo. Gesture state resets by itself however
+    /// the touch ends.
     private var compare: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isPressing) { _, pressing, _ in
-                pressing = true
+        LongPressGesture(minimumDuration: 0.2)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($isPressing) { value, pressing, _ in
+                if case .second(true, _) = value {
+                    pressing = true
+                }
             }
     }
 }

@@ -40,6 +40,8 @@ enum GalleryFiles {
 
 /// How far a share of several photos has come, for its progress card.
 struct ShareJob: Equatable {
+    /// One per share, so the wait before its card shows starts once and not again with each photo done.
+    let id = UUID()
     var done = 0
     let total: Int
 }
@@ -56,9 +58,12 @@ struct ShareProgressCard: View {
             Text("Preparing \(min(job.done + 1, job.total)) of \(job.total)")
                 .font(.subheadline.monospacedDigit())
                 .foregroundStyle(.secondary)
+                // The count rolls from photo to photo, as the viewer's does.
+                .contentTransition(.numericText(value: Double(job.done)))
             Button("Cancel", action: onCancel)
                 .font(.subheadline.weight(.semibold))
         }
+        .animation(Theme.Motion.roll, value: job.done)
         .padding(20)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Theme.Radius.card, style: .continuous))
         .accessibilityElement(children: .contain)
