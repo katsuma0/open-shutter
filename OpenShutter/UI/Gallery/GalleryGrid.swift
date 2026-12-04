@@ -227,7 +227,9 @@ private struct GridCell: View {
     private func load() async {
         guard let asset, pixelSide > 0 else { return }
         for await update in AssetRequests.thumbnail(for: asset, pixelSide: pixelSide, manager: library.imageManager) {
-            if case .value(let picture, _) = update {
+            // The quick soft frame stands in only while the cell is empty: a favourite asks again, and the sharp
+            // picture stays until the new one is as sharp.
+            if case .value(let picture, let isFinal) = update, isFinal || image == nil {
                 image = picture
             }
         }

@@ -327,7 +327,10 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
         let manager = imageManager
         latestTask = Task { [weak self] in
             for await update in AssetRequests.thumbnail(for: newest, pixelSide: side, manager: manager) {
-                guard case .value(let image, _) = update, let self else { continue }
+                guard case .value(let image, let isFinal) = update, let self else { continue }
+                // The quick soft frame stands in only while the thumbnail shows another photo or none. A favourite or
+                // an edit asks again, and the sharp picture stays until the new one is as sharp.
+                guard isFinal || self.latestThumbnailID != newest.localIdentifier else { continue }
                 self.latestThumbnail = image
                 self.latestThumbnailID = newest.localIdentifier
             }

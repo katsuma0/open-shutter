@@ -4,9 +4,10 @@ import Photos
 import CameraCore
 
 /// The full-screen viewer: one asset a page, swiped sideways, always on black, as photos are judged in Photos. A tap
-/// shows or hides the bars, and after a few still seconds they step aside on their own, so the photo gets the whole
-/// screen. The back button and a swipe down lead to the grid. Info, or a swipe up on a photo, raises
-/// the info panel under it.
+/// shows or hides the bars. After a few still seconds they step aside on their own, and zooming in clears them at
+/// once, so the photo gets the whole screen; zooming back out, or lowering the info panel, brings them back. With
+/// Reduce Motion there is no swipe down to the grid, so they stay up until a tap. The back button and a swipe down
+/// lead to the grid. Info, or a swipe up on a photo, raises the info panel under it.
 struct GalleryViewer: View {
     let library: CaptureLibrary
     let startID: String
@@ -20,6 +21,9 @@ struct GalleryViewer: View {
     @State private var chromeVisible = true
     /// Counts touches on the bars, so each one starts the wait before they hide again.
     @State private var chromeTouches = 0
+    /// The bars stepped aside for a zoom, so zooming back out brings them back. A tap clears it: after that they are
+    /// shown or hidden by hand.
+    @State private var hiddenByZoom = false
     @State private var isZoomed = false
     /// Favorites as tapped, until the library catches up.
     @State private var favorites: [String: Bool] = [:]
@@ -33,8 +37,12 @@ struct GalleryViewer: View {
     /// iOS's own delete confirmation is up, which the bars' wait can't see; hiding under it loses them on Cancel.
     @State private var isDeleting = false
     @State private var failure: String?
+    /// A page's size in points. The pages are full screen, so one is every page's; the neighbours are preheated at it.
+    @State private var pageSize: CGSize = .zero
+    @State private var preheated = Preheat()
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.displayScale) private var displayScale
 
     init(library: CaptureLibrary, startID: String, zoomSpace: Namespace.ID, onShow: @escaping (String) -> Void) {
         self.library = library
@@ -48,12 +56,15 @@ struct GalleryViewer: View {
         let assets = library.assets
         let current = currentID.flatMap { assets?.asset(id: $0) }
         // A video's own controls take its taps, and VoiceOver needs the buttons, so the bars stay up for both. The
-        // info panel hides them while it is up, and they come back as they were.
+        // info panel hides them while it is up, and they come back when it goes down (panelMoved).
         let showsChrome = voiceOver || current?.mediaType == .video || (chromeVisible && !motion.isOpen)
         // The bars stay while something on them is in use or about to be: a share being prepared, a sheet or an alert
-        // over the viewer, the panel, and always for VoiceOver and a video's own controls.
-        let holdsChrome = voiceOver || current?.mediaType == .video || motion.isOpen || isPreparingShare
-            || isDeleting || shareURLs != nil || editing != nil || failure != nil
+        // over the viewer, the panel, and always for VoiceOver, a video's own controls and Reduce Motion, which drops
+        // the zoom transition and with it the swipe down back to the grid.
+        let holdsChrome = voiceOver || AppearanceStore.shared.reduceMotion || current?.mediaType == .video
+            || motion.isOpen || isPreparingShare || isDeleting || shareURLs != nil || editing != nil || failure != nil
+        // The title says LIVE or LIVE OFF where Photos would lay its badge over the picture.
+        let live: Bool? = current.flatMap { LivePhotoBadge(for: $0) }.map { !$0.isOff }
         ZStack {
             Color.black
                 .ignoresSafeArea()
@@ -69,19 +80,11 @@ struct GalleryViewer: View {
                                manager: library.imageManager)
             }
         }
-        .overlay(alignment: .topLeading) {
-            if showsChrome, let current, let badge = LivePhotoBadge(for: current) {
-                badge
-                    .padding(.top, 10)
-                    .padding(.leading, 14)
-                    .allowsHitTesting(false)
-                    .transition(.opacity)
-            }
-        }
         .toolbar {
             ToolbarItem(placement: .principal) {
                 ViewerTitle(date: current?.creationDate,
-                            position: currentID.flatMap { assets?.index(of: $0) }, total: assets?.count ?? 0)
+                            position: currentID.flatMap { assets?.index(of: $0) }, total: assets?.count ?? 0,
+                            live: live)
             }
             ToolbarItemGroup(placement: .bottomBar) {
                 bottomButtons(for: current)
@@ -99,8 +102,8 @@ struct GalleryViewer: View {
         .statusBarHidden(true)
         // Keyed on the tap and the page, not on showsChrome: the panel hides the bars inside its own animation, which
         // this would otherwise replace for the photo and the panel too.
-        .animation(.easeInOut(duration: 0.2), value: chromeVisible)
-        .animation(.easeInOut(duration: 0.2), value: current?.mediaType == .video)
+        .animation(Theme.Motion.fade, value: chromeVisible)
+        .animation(Theme.Motion.fade, value: current?.mediaType == .video)
         .environment(\.colorScheme, .dark)
         .galleryZoomTransition(sourceID: currentID ?? startID, in: zoomSpace)
         .background {
@@ -119,6 +122,10 @@ struct GalleryViewer: View {
         }
         .onAppear {
             keepCurrentPage()
+            preheat(around: currentID)
+        }
+        .onDisappear {
+            preheat(around: nil)
         }
         .onChange(of: assets.map { ObjectIdentifier($0.result) }) {
             keepCurrentPage()
@@ -127,9 +134,20 @@ struct GalleryViewer: View {
             isZoomed = false
             guard let id else { return }
             if let index = library.assets?.index(of: id) { lastIndex = index }
+            let mediaType = library.assets?.asset(id: id)?.mediaType
             // The panel stays up from photo to photo and shows each; a video has none.
-            if library.assets?.asset(id: id)?.mediaType != .image { motion.close() }
+            if mediaType != .image { motion.close() }
+            // A video holds the bars up by itself. Marked as shown too, they stay up on the photo after it instead of
+            // dropping mid-swipe.
+            if mediaType == .video { chromeVisible = true }
+            preheat(around: id)
             onShow(id)
+        }
+        .onChange(of: motion.isOpen) { _, isOpen in
+            panelMoved(isOpen: isOpen)
+        }
+        .onChange(of: isZoomed) { _, zoomed in
+            zoomChanged(zoomed)
         }
         .fullScreenCover(item: $editing) { target in
             // The editor stays dark, like the viewer, even when the grid behind it is light.
@@ -172,6 +190,11 @@ struct GalleryViewer: View {
                             }
                         }
                         .containerRelativeFrame(.horizontal)
+                        .onGeometryChange(for: CGSize.self) { geometry in
+                            geometry.size
+                        } action: { size in
+                            pageMeasured(size)
+                        }
                         // A page leaving dims and settles back a touch, so a swipe reads as one photo handing over to
                         // the next rather than a strip sliding past. At rest the phase is zero and nothing changes.
                         .scrollTransition(.interactive, axis: .horizontal) { content, phase in
@@ -195,67 +218,112 @@ struct GalleryViewer: View {
         }
     }
 
+    /// Five places that never move: Share, Favorite, Info, Edit and Delete. What a page can't do stays in its place,
+    /// dimmed, so a swipe from a photo to a video leaves the rest where they were. White, as the camera's top bar
+    /// draws its glyphs, over the gallery's accent tint; the accent and its glow mark only what is on, a favourite and
+    /// the open panel.
     @ViewBuilder
     private func bottomButtons(for asset: PHAsset?) -> some View {
-        let isPhoto = asset?.mediaType == .image
         let isFavorite = asset.map { favorites[$0.localIdentifier] ?? $0.isFavorite } ?? false
+        let isInfoOpen = motion.isOpen
+        let canEdit = asset.map { PhotoEditSession.isEditable($0) } ?? false
+        let favoriteTint: Color = isFavorite ? Theme.accent : .white
+        let infoTint: Color = isInfoOpen ? Theme.accent : .white
+        let symbolChange: ContentTransition = AppearanceStore.shared.reduceMotion ? .identity : .symbolEffect(.replace)
         Button {
             chromeTouches &+= 1
             share(asset)
         } label: {
-            Label("Share", systemImage: "square.and.arrow.up")
+            // Copying out of the library can take a moment, an iCloud download longest.
+            if isPreparingShare {
+                ProgressView()
+                    .controlSize(.small)
+            } else {
+                Label("Share", systemImage: "square.and.arrow.up")
+            }
         }
+        .tint(.white)
         .disabled(asset == nil || isPreparingShare)
+        .accessibilityLabel("Share")
         Spacer()
         Button {
             chromeTouches &+= 1
             toggleFavorite(asset)
         } label: {
             Label(isFavorite ? "Unfavorite" : "Favorite", systemImage: isFavorite ? "heart.fill" : "heart")
-                // The bar's accent already colours it; the heart filling is the change, swapped crisply.
-                .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .symbolEffect(.replace))
+                // The heart filling is the change, swapped crisply.
+                .contentTransition(symbolChange)
+                .accentGlow(isFavorite)
         }
+        .tint(favoriteTint)
         .disabled(!(asset?.canPerform(.properties) ?? false))
         .accessibilityLabel(isFavorite ? "Unfavorite" : "Favorite")
-        if isPhoto {
-            Spacer()
-            Button {
-                motion.toggle()
-            } label: {
-                // The bars show over an open panel only for VoiceOver, so only VoiceOver hears the other name.
-                Label(motion.isOpen ? "Hide info" : "Info", systemImage: motion.isOpen ? "info.circle.fill" : "info.circle")
-                    .contentTransition(AppearanceStore.shared.reduceMotion ? .identity : .symbolEffect(.replace))
-            }
-            .accessibilityHint("Shows how the photo was taken.")
-            // The editor's own rule: a loop or bounce passes canPerform(.content) but can't be edited there.
-            if let asset, PhotoEditSession.isEditable(asset) {
-                Spacer()
-                Button {
-                    editing = AssetTarget(asset: asset)
-                } label: {
-                    Label("Edit", systemImage: "slider.horizontal.3")
-                }
-            }
+        Spacer()
+        Button {
+            motion.toggle()
+        } label: {
+            // The bars show over an open panel only for VoiceOver, so only VoiceOver hears the other name.
+            Label(isInfoOpen ? "Hide info" : "Info", systemImage: isInfoOpen ? "info.circle.fill" : "info.circle")
+                .contentTransition(symbolChange)
+                .accentGlow(isInfoOpen)
         }
+        .tint(infoTint)
+        // A video has no panel.
+        .disabled(asset?.mediaType != .image)
+        .accessibilityHint("Shows how the photo was taken.")
+        Spacer()
+        Button {
+            if let asset { editing = AssetTarget(asset: asset) }
+        } label: {
+            Label("Edit", systemImage: "slider.horizontal.3")
+        }
+        .tint(.white)
+        // The editor's own rule: a loop or bounce passes canPerform(.content) but can't be edited there.
+        .disabled(!canEdit)
         Spacer()
         Button(role: .destructive) {
             delete(asset)
         } label: {
             Label("Delete", systemImage: "trash")
         }
+        // White like the rest: the accent is kept for what is on.
+        .tint(.white)
         .disabled(!(asset?.canPerform(.delete) ?? false))
         .accessibilityHint("Moves it to Recently Deleted in Photos.")
     }
 
     // MARK: - Actions
 
-    /// A tap on the photo lowers the panel when it is up, else shows or hides the bars.
+    /// A tap on the photo lowers the panel when it is up, else shows or hides the bars. Either way the bars are the
+    /// person's now, so zooming out no longer brings them back by itself.
     private func tapped() {
         if motion.isOpen {
             motion.close()
         } else {
             chromeVisible.toggle()
             chromeTouches &+= 1
+        }
+        hiddenByZoom = false
+    }
+
+    /// Lowering the panel brings the bars back, so Delete or Edit is a tap away even when they had stepped aside
+    /// before it rose, and starts their wait again.
+    private func panelMoved(isOpen: Bool) {
+        guard !isOpen else { return }
+        chromeVisible = true
+        chromeTouches &+= 1
+    }
+
+    /// Zooming in clears the bars at once, so the photo has the whole screen, and zooming back out brings them back.
+    /// VoiceOver keeps them.
+    private func zoomChanged(_ zoomed: Bool) {
+        if zoomed {
+            guard chromeVisible, !voiceOver else { return }
+            chromeVisible = false
+            hiddenByZoom = true
+        } else if hiddenByZoom {
+            hiddenByZoom = false
+            chromeVisible = true
         }
     }
 
@@ -264,6 +332,38 @@ struct GalleryViewer: View {
     private func infoSwipe(for asset: PHAsset) -> InfoSwipeDirection? {
         guard asset.mediaType == .image, !isZoomed, !voiceOver else { return nil }
         return motion.isOpen ? .down : .up
+    }
+
+    /// The pages are all one size, so the first measure is every page's, and only a change needs another preheat.
+    private func pageMeasured(_ size: CGSize) {
+        guard size != pageSize, size.width > 0, size.height > 0 else { return }
+        pageSize = size
+        preheat(around: currentID)
+    }
+
+    /// Asks the cache for the stills either side of the page on screen, at the size and with the options their own
+    /// pages ask with, so a swipe usually lands sharp, and lets go of the pair asked for before. Only what PhotoPage
+    /// shows: a Live Photo or a video asks PhotoKit for something else. nil lets go of them all.
+    private func preheat(around id: String?) {
+        guard pageSize.width > 0, pageSize.height > 0 else { return }
+        var next: [PHAsset] = []
+        if let id, let assets = library.assets, let index = assets.index(of: id) {
+            for position in [index - 1, index + 1] where assets.indices.contains(position) {
+                let neighbour = assets[position]
+                if neighbour.mediaType == .image, neighbour.playbackStyle != .livePhoto { next.append(neighbour) }
+            }
+        }
+        let manager = library.imageManager
+        let options = AssetRequests.imageOptions()
+        let pixelSize = AssetRequests.pagePixelSize(points: pageSize, scale: displayScale)
+        if !preheated.assets.isEmpty {
+            manager.stopCachingImages(for: preheated.assets, targetSize: preheated.pixelSize, contentMode: .aspectFit,
+                                      options: options)
+        }
+        if !next.isEmpty {
+            manager.startCachingImages(for: next, targetSize: pixelSize, contentMode: .aspectFit, options: options)
+        }
+        preheated = Preheat(assets: next, pixelSize: pixelSize)
     }
 
     /// Width over height, for the photo's place above the panel. nil for a video or a photo of no known size.
@@ -291,13 +391,18 @@ struct GalleryViewer: View {
         guard let asset else { return }
         let id = asset.localIdentifier
         let isOn = !(favorites[id] ?? asset.isFavorite)
-        favorites[id] = isOn
+        // Inside an animation, so the heart's replace transition plays and its colour fades with it.
+        withAnimation(Theme.Motion.roll) {
+            favorites[id] = isOn
+        }
         GalleryHaptics.favorite()
         Task {
             do {
                 try await library.setFavorite(asset, isOn)
             } catch {
-                favorites[id] = nil
+                withAnimation(Theme.Motion.roll) {
+                    favorites[id] = nil
+                }
                 failure = "The favorite couldn't be changed."
             }
         }
@@ -336,31 +441,48 @@ struct GalleryViewer: View {
     }
 }
 
-/// The date over the picture, and under it where the picture sits in the gallery, "12 / 214". How it was shot is in
-/// the info panel.
+/// The date over the picture, and under it where the picture sits in the gallery, "12 / 214", then LIVE or LIVE OFF
+/// for a Live Photo, in the app's own small capitals rather than Apple's badge over the picture. How it was shot is
+/// in the info panel.
 private struct ViewerTitle: View {
     let date: Date?
     /// Zero-based; nil while the page is unknown.
     let position: Int?
     let total: Int
+    /// LivePhotoBadge's rule: true for a Live Photo that plays as one, false with Live off, nil for anything else.
+    let live: Bool?
 
     var body: some View {
+        // A lone photo has no count, but a Live one still says so.
+        let count = total > 1 ? position : nil
         VStack(spacing: 1) {
             Text(GalleryText.dateLine(date))
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-            if let position, total > 1 {
-                Text("\(position + 1) / \(total)")
-                    .font(.caption2.weight(.medium).monospacedDigit())
-                    // The count rolls from photo to photo, as the camera's dials roll their values.
-                    .contentTransition(.numericText(value: Double(position)))
-                    .animation(Theme.Motion.roll, value: position)
-                    .tracking(0.6)
-                    .foregroundStyle(InfoPanelStyle.tertiary)
-                    .lineLimit(1)
-                    .accessibilityLabel("\(position + 1) of \(total)")
+            if count != nil || live != nil {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let count {
+                        Text("\(count + 1) / \(total)")
+                            .font(.caption2.weight(.medium).monospacedDigit())
+                            // The count rolls from photo to photo, as the camera's dials roll their values.
+                            .contentTransition(.numericText(value: Double(count)))
+                            .tracking(0.6)
+                            .accessibilityLabel("\(count + 1) of \(total)")
+                    }
+                    if let live {
+                        Text(live ? "LIVE" : "LIVE OFF")
+                            .font(InfoPanelStyle.label)
+                            .tracking(InfoPanelStyle.labelTracking)
+                            .accessibilityLabel(live ? "Live Photo" : "Live off")
+                    }
+                }
+                .foregroundStyle(InfoPanelStyle.tertiary)
+                .lineLimit(1)
+                // The word comes and goes with the page, inside the count's roll, so the line settles in one move.
+                .animation(Theme.Motion.roll, value: count)
+                .animation(Theme.Motion.roll, value: live)
             }
         }
         // Two lines have to fit the bar's height.
@@ -397,6 +519,12 @@ private struct ChromeIdle: Hashable {
 private struct AssetTarget: Identifiable {
     let asset: PHAsset
     var id: String { asset.localIdentifier }
+}
+
+/// The neighbours the viewer asked the cache for, and the size it asked at, which letting go of them repeats.
+private struct Preheat {
+    var assets: [PHAsset] = []
+    var pixelSize: CGSize = .zero
 }
 
 extension View {
