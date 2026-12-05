@@ -647,6 +647,10 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
 
     private func pick(_ value: Value) {
         guard value != selection else { return }
+        // A swipe moves the menu on from another tile's picker, as a tap does, so one a search left open on a tile
+        // this choice wakes is shut before that tile lights, rather than springing open and taking VoiceOver's
+        // focus. This tile's own picker stays.
+        if !menu.isOpen(item) { menu.close() }
         if ticks { Haptics.tick() }
         withAnimation(Theme.Motion.rows) { onSelect(value) }
     }
