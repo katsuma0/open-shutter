@@ -761,6 +761,8 @@ private enum QuickChoices {
                 return CameraStripOption(id: "save \(slot)", title: code,
                                          // The use row above already names it; here the word says what a tap does.
                                          caption: setup == nil ? "Empty" : (isArmed ? "Replace?" : "Replace"),
+                                         // A full slot is as wide as its question, so the row stays put as it asks.
+                                         reservedCaption: setup == nil ? nil : "Replace?",
                                          spokenTitle: "Save to " + code,
                                          hint: setup == nil || isArmed ? nil
                                              : "Asks before it replaces " + (name.isEmpty ? "this setup." : "\(name)."),

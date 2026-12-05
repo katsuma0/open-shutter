@@ -113,6 +113,9 @@ struct CameraStripOption: Identifiable {
     var symbol: String? = nil
     /// A smaller second line: a setup's name.
     var caption: String? = nil
+    /// The widest caption the value shows in turn, such as the question a tap asks. The value keeps that width, so
+    /// the values beside it stay put as the caption changes.
+    var reservedCaption: String? = nil
     /// What VoiceOver says where the title is a short form: "3 seconds" for "3s".
     var spokenTitle: String? = nil
     /// Why it is dimmed, or what it does that the title leaves out. VoiceOver's hint.
@@ -237,9 +240,16 @@ private struct StripChoice: View {
                         .font(.system(size: size, weight: .semibold).monospacedDigit())
                 }
                 if let caption = option.caption {
-                    Text(caption)
-                        .font(.system(size: size * 0.75, weight: .medium))
-                        .foregroundStyle(Theme.secondaryText)
+                    ZStack {
+                        if let reserved = option.reservedCaption {
+                            Text(reserved)
+                                .hidden()
+                                .accessibilityHidden(true)
+                        }
+                        Text(caption)
+                    }
+                    .font(.system(size: size * 0.75, weight: .medium))
+                    .foregroundStyle(Theme.secondaryText)
                 }
             }
             .foregroundStyle(lit ? Theme.accent : Theme.primaryText)
