@@ -632,7 +632,8 @@ struct SettingsChoiceTile<Value: Hashable, Extra: View>: View {
             SettingsTilePanel(item: item) {
                 // VoiceOver goes to the value in force, unless a field in the picker is about to take the keyboard.
                 SettingsChoiceStrip(options: options, selection: selection, title: title,
-                                    takesFocus: menu.fieldFocus != item) { pick($0) }
+                                    takesFocus: menu.fieldFocus != item,
+                                    focusAgain: menu.pulse?.item == item ? menu.pulse : nil) { pick($0) }
                 if let line = detail {
                     Text(line)
                         .font(.footnote)
@@ -731,6 +732,9 @@ struct SettingsChoiceStrip<Value: Hashable>: View {
     let title: (Value) -> String
     /// VoiceOver moves to the value in force as the picker opens. Off where a field in the picker takes the keyboard.
     var takesFocus = true
+    /// A search that led to this picker while it was already open. It draws no new picker, so VoiceOver is moved to
+    /// the value on this instead.
+    var focusAgain: SettingsPulse? = nil
     let onSelect: (Value) -> Void
 
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -738,17 +742,17 @@ struct SettingsChoiceStrip<Value: Hashable>: View {
     var body: some View {
         if typeSize.isAccessibilitySize {
             SettingsChoiceRows(options: options, selection: selection, title: title, takesFocus: takesFocus,
-                               onSelect: onSelect)
+                               focusAgain: focusAgain, onSelect: onSelect)
         } else if options.count <= 5 {
             ViewThatFits(in: .horizontal) {
                 SettingsSegments(options: options, selection: selection, title: title, takesFocus: takesFocus,
-                                 onSelect: onSelect)
+                                 focusAgain: focusAgain, onSelect: onSelect)
                 SettingsValueStrip(options: options, selection: selection, title: title, takesFocus: takesFocus,
-                                   onSelect: onSelect)
+                                   focusAgain: focusAgain, onSelect: onSelect)
             }
         } else {
             SettingsValueStrip(options: options, selection: selection, title: title, takesFocus: takesFocus,
-                               onSelect: onSelect)
+                               focusAgain: focusAgain, onSelect: onSelect)
         }
     }
 }
@@ -759,6 +763,7 @@ private struct SettingsSegments<Value: Hashable>: View {
     let selection: Value
     let title: (Value) -> String
     let takesFocus: Bool
+    let focusAgain: SettingsPulse?
     let onSelect: (Value) -> Void
 
     @Namespace private var thumb
@@ -800,6 +805,10 @@ private struct SettingsSegments<Value: Hashable>: View {
             guard takesFocus else { return }
             SettingsPickerFocus.moveSoon { focus = selection }
         }
+        .onChange(of: focusAgain) { _, pulse in
+            guard pulse != nil, takesFocus else { return }
+            SettingsPickerFocus.moveSoon { focus = selection }
+        }
     }
 }
 
@@ -811,6 +820,7 @@ private struct SettingsValueStrip<Value: Hashable>: View {
     let selection: Value
     let title: (Value) -> String
     let takesFocus: Bool
+    let focusAgain: SettingsPulse?
     let onSelect: (Value) -> Void
 
     @Namespace private var lit
@@ -861,6 +871,11 @@ private struct SettingsValueStrip<Value: Hashable>: View {
                     SettingsPickerFocus.moveSoon { focus = selection }
                 }
             }
+            .onChange(of: focusAgain) { _, pulse in
+                guard pulse != nil, takesFocus else { return }
+                proxy.scrollTo(selection, anchor: .center)
+                SettingsPickerFocus.moveSoon { focus = selection }
+            }
             .onChange(of: selection) { _, chosen in
                 withAnimation(Theme.Motion.roll) { proxy.scrollTo(chosen, anchor: .center) }
             }
@@ -886,6 +901,7 @@ private struct SettingsChoiceRows<Value: Hashable>: View {
     let selection: Value
     let title: (Value) -> String
     let takesFocus: Bool
+    let focusAgain: SettingsPulse?
     let onSelect: (Value) -> Void
 
     @Namespace private var lit
@@ -926,6 +942,10 @@ private struct SettingsChoiceRows<Value: Hashable>: View {
         .animation(Theme.Motion.roll, value: selection)
         .onAppear {
             guard takesFocus else { return }
+            SettingsPickerFocus.moveSoon { focus = selection }
+        }
+        .onChange(of: focusAgain) { _, pulse in
+            guard pulse != nil, takesFocus else { return }
             SettingsPickerFocus.moveSoon { focus = selection }
         }
     }
@@ -1040,6 +1060,12 @@ struct SettingsSwatchTile<Choice: Hashable, Swatch: View, Extra: View>: View {
                     }
                 }
                 .onAppear {
+                    SettingsPickerFocus.moveSoon { focus = selection }
+                }
+                // A search for this tile while its picker is already open draws no new row, so onAppear doesn't
+                // run again.
+                .onChange(of: menu.pulse) { _, pulse in
+                    guard pulse?.item == item else { return }
                     SettingsPickerFocus.moveSoon { focus = selection }
                 }
                 extra
