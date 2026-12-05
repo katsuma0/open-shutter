@@ -256,7 +256,8 @@ struct QuickSettingsDrawer: View {
             var face = QuickTileContent(label: "SIZE", spokenLabel: "Resolution", value: shown.title,
                                         tone: isDefault ? .plain : .set)
             // VoiceOver can't see that the tap takes the other size, so it hears which, as on Settings' Resolution
-            // tile. The stack and lens notes below take its place where they apply.
+            // tile. A stack dims the tile, so its note takes this one's place; on a lens without the size the tap
+            // still switches it, so the lens's own size follows.
             face.hint = PhotoResolution.offered.first(where: { $0 != shown }).map { "Switches to \($0.title)." }
             if !QuickActions.resolutionApplies(model), QuickActions.isStacked(model) {
                 face.isEnabled = false
@@ -266,7 +267,8 @@ struct QuickSettingsDrawer: View {
                 // A lens without that size, such as the selfie camera, takes another, and the tile says which.
                 face.value = instead + " here"
                 face.spokenValue = shown.title
-                face.hint = QuickActions.sizeDetail(resolution, sizes: sizes).map { $0 + "." }
+                face.hint = [face.hint, QuickActions.sizeDetail(resolution, sizes: sizes).map { $0 + "." }]
+                    .compactMap { $0 }.joined(separator: " ")
             }
             return face
 
