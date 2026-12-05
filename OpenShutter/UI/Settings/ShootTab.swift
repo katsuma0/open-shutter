@@ -148,13 +148,17 @@ private struct CaptureTiles: View {
         let photo = PhotoSupport(model.capabilities, isVideoMode: model.settings.mode == .video)
         let rawOff = capture.rawFormat == RawFormat.none
 
-        SettingsTileSection(.capture, notes: Self.featureNotes(capture: capture, photo: photo)) {
+        SettingsTileSection(.capture, notes: Self.featureNotes(capture: capture, photo: photo,
+                                                               autoWhiteBalance: model.settings.whiteBalance.isAuto)) {
             SettingsToggleTile(.livePhoto, "Live Photo", model: model, setting: \.capture.livePhoto,
                                isEnabled: photo.livePhoto && capture.allowsLivePhoto,
                                reason: photo.livePhotoReason(for: capture))
-            // ImageIO writes a depth map into HEIF and JPEG only, and the photo pipeline embeds none beside RAW.
+            // ImageIO writes a depth map into HEIF and JPEG only, and the photo pipeline embeds none beside RAW. Usable
+            // while on under RAW, as RAW is while set: a zoomed shot that leaves RAW out still takes depth, which
+            // holds the magnifier off, so it has to be switchable off here.
             SettingsToggleTile(.depth, "Depth", model: model, setting: \.capture.depth,
-                               isEnabled: photo.depth && !capture.processedFormat.isLossless && rawOff,
+                               isEnabled: photo.depth && !capture.processedFormat.isLossless
+                                   && (rawOff || capture.depth),
                                reason: photo.depthReason(for: capture))
             SettingsToggleTile(.constantColor, "Constant color", model: model, setting: \.capture.constantColor,
                                isEnabled: photo.constantColor, reason: TileReason.notOnCamera)
@@ -173,16 +177,27 @@ private struct CaptureTiles: View {
     }
 
     /// Only why a setting that is on won't apply to a shot. A dimmed tile says why on itself.
-    private static func featureNotes(capture: CaptureOptions, photo: PhotoSupport) -> [String?] {
+    private static func featureNotes(capture: CaptureOptions, photo: PhotoSupport,
+                                     autoWhiteBalance: Bool) -> [String?] {
         var notes: [String?] = []
+        let rawOff = capture.rawFormat == RawFormat.none
+        let depthOn = capture.depth && photo.depth && rawOff && !capture.processedFormat.isLossless
         // Depth maps come at the sensor's own 4:3, and the photo pipeline embeds them only there.
-        if capture.depth, photo.depth, capture.rawFormat == RawFormat.none, !capture.processedFormat.isLossless,
-           !capture.aspect.matches(.fourThree) {
+        if depthOn, !capture.aspect.matches(.fourThree) {
             notes.append("Depth is saved only with 4:3 photos.")
         }
+        guard capture.constantColor, photo.constantColor else { return notes }
         // The photo pipeline skips it without a flash, with RAW, and with locked white balance (Apple's advice).
-        if capture.constantColor, photo.constantColor {
+        if capture.flash == .off || !rawOff || !autoWhiteBalance {
             notes.append("Constant color needs the flash, auto white balance and RAW off.")
+        } else if capture.bracket.kind != .exposure {
+            // Where it applies, the photo pipeline takes the shot without a Live Photo movie or a depth map, and the
+            // tiles for both still read On. An exposure bracket drops all three, so it isn't blamed on this.
+            let skipped = [capture.livePhoto && photo.livePhoto && capture.allowsLivePhoto ? "Live Photo" : nil,
+                           depthOn && capture.aspect.matches(.fourThree) ? "Depth" : nil].compactMap { $0 }
+            if !skipped.isEmpty {
+                notes.append("Constant color skips \(skipped.joined(separator: " and ")).")
+            }
         }
         return notes
     }

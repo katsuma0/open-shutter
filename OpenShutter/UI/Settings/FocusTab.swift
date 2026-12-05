@@ -55,7 +55,7 @@ private struct ManualFocusTiles: View {
                                 default: fresh.display.peakingSensitivity, range: 0...1)
         let peaks = display.peaking != .off
 
-        SettingsTileSection(.manualFocus, notes: [Self.depthNote(caps: caps, depth: model.settings.capture.depth)]) {
+        SettingsTileSection(.manualFocus, notes: [Self.depthNote(caps: caps, settings: model.settings)]) {
             // It enlarges the frame while the lens is focused by hand, which some cameras can't do.
             SettingsChoiceTile(.magnifier, "Focus magnifier", options: FocusMagnifier.allCases, selection: magnifier,
                                title: \.title, tone: .of(magnifier, default: fresh.focusOptions.magnifier, off: .off),
@@ -99,9 +99,11 @@ private struct ManualFocusTiles: View {
     }
 
     /// Depth delivery rebuilds the capture pipeline at every zoom change, so the model doesn't offer the magnifier
-    /// then.
-    private static func depthNote(caps: CameraCapabilities, depth: Bool) -> String? {
-        depth && caps.depthSupported ? "The magnifier is off while Depth is on." : nil
+    /// then (magnifierOffered). It goes by what the photo output is set up for: PNG and TIFF ask for no depth, and
+    /// VIDEO takes the photo output out, so the magnifier works there.
+    private static func depthNote(caps: CameraCapabilities, settings: CameraSettings) -> String? {
+        let holds = settings.mode != .video && DeviceOptions(settings: settings).depth && caps.depthSupported
+        return holds ? "The magnifier is off while Depth is on." : nil
     }
 }
 
