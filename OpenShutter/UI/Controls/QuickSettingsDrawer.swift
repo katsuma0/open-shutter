@@ -531,6 +531,9 @@ private struct QuickTileValues: View {
     let model: CameraModel
     let item: QuickItem
     @Binding var timerSheetRequested: Bool
+    /// The full slot whose SAVE asks before it replaces, for three seconds, as Settings' Save here does.
+    @State private var armedSave: Int?
+    @State private var disarmSave: Task<Void, Never>?
 
     var body: some View {
         switch item {
@@ -558,9 +561,11 @@ private struct QuickTileValues: View {
             VStack(spacing: 0) {
                 LabeledCameraStrip(title: "USE", row: QuickChoices.setups(model, saving: false),
                                    spokenTitle: "Use a setup", takesFocus: true)
-                LabeledCameraStrip(title: "SAVE", row: QuickChoices.setups(model, saving: true),
+                LabeledCameraStrip(title: "SAVE",
+                                   row: QuickChoices.setups(model, saving: true, armed: armedSave, onSave: tapSave),
                                    spokenTitle: "Save the current setup to")
             }
+            .onDisappear { disarmSave?.cancel() }
         case .resolution, .silent, .batterySaver, .zebras, .falseColor, .tracking:
             // A switch or the size changes on the tap itself.
             EmptyView()
@@ -570,6 +575,29 @@ private struct QuickTileValues: View {
     /// The camera screen presents the sheet; the panel stays as it is under it.
     private func showTimerSheet() {
         timerSheetRequested = true
+    }
+
+    /// A full slot asks first, as Settings' Save here does, since the setup it replaces may have taken a while to
+    /// set, and SAVE sits right under USE. An empty slot loses nothing, so it saves at once.
+    private func tapSave(_ slot: Int) {
+        disarmSave?.cancel()
+        disarmSave = nil
+        if model.settings.setups[slot] == nil || armedSave == slot {
+            armedSave = nil
+            // Without a name the slot keeps its own, and the model's toast says where it went.
+            model.saveSetup(slot: slot)
+            Haptics.tap()
+            return
+        }
+        Haptics.tick()
+        withAnimation(CameraPanels.motion) { armedSave = slot }
+        disarmSave = Task { @MainActor in
+            try? await Task.sleep(for: .seconds(3))
+            guard !Task.isCancelled else { return }
+            withAnimation(CameraPanels.motion) { armedSave = nil }
+        }
+        // VoiceOver stays on the value, which doesn't read its new caption out by itself.
+        AccessibilityNotification.Announcement("Replace C\(slot + 1)?").post()
     }
 }
 
@@ -714,22 +742,25 @@ private enum QuickChoices {
     }
 
     /// C1 to C3, to use one or to save the current setup in one. A slot with a name keeps it when the current setup
-    /// goes into it, as in Settings, which also renames and clears them.
-    static func setups(_ model: CameraModel, saving: Bool) -> CameraStripRow {
+    /// goes into it, as in Settings, which also renames and clears them. A tap on SAVE goes to `onSave`, which asks
+    /// first on a full slot; `armed` is the slot asking, lit in the accent with a question for a caption.
+    static func setups(_ model: CameraModel, saving: Bool, armed: Int? = nil,
+                       onSave: @escaping (Int) -> Void = { _ in }) -> CameraStripRow {
         let setups = model.settings.setups
         return CameraStripRow(options: (0..<CameraSetups.count).map { slot -> CameraStripOption in
             let setup = setups[slot]
             let code = "C\(slot + 1)"
             let name = setup?.name ?? ""
             if saving {
+                let isArmed = setup != nil && armed == slot
                 return CameraStripOption(id: "save \(slot)", title: code,
                                          // The use row above already names it; here the word says what a tap does.
-                                         caption: setup == nil ? "Empty" : "Replace",
+                                         caption: setup == nil ? "Empty" : (isArmed ? "Replace?" : "Replace"),
                                          spokenTitle: "Save to " + code,
-                                         hint: setup == nil ? nil : (name.isEmpty ? "Replaces this setup." : "Replaces \(name).")) {
-                    // Without a name the slot keeps its own, and the model's toast says where it went.
-                    model.saveSetup(slot: slot)
-                    Haptics.tap()
+                                         hint: setup == nil || isArmed ? nil
+                                             : "Asks before it replaces " + (name.isEmpty ? "this setup." : "\(name)."),
+                                         isMarked: isArmed) {
+                    onSave(slot)
                 }
             }
             return CameraStripOption(id: "use \(slot)", title: code,
