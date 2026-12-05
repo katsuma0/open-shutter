@@ -20,6 +20,9 @@ struct ThumbnailButton: View {
     /// draws the new key before onChange has seen it still shows this one, so the square never shows the new shot
     /// ahead of its copy.
     @State private var shown: ThumbnailPicture?
+    /// The picture the copy in the air carries. Quick shots send a newer copy before this one lands, and the square
+    /// takes this picture as that copy goes, so it never falls back to the photo from before the burst.
+    @State private var flying: ThumbnailPicture?
     @Namespace private var galleryZoom
     @Environment(\.displayScale) private var displayScale
 
@@ -87,19 +90,32 @@ struct ThumbnailButton: View {
               model.activity != .recording, model.activity != .stacking,
               !model.isReviewPresented, !model.controlsFullscreen, !model.dimmer.isDimmed else { return false }
         let model = self.model
-        return flight.launch(image: image, key: key, degrees: model.motion.iconRotationDegrees) {
+        // Read before the launch, which takes the copy in the air off the screen without landing it.
+        let replaced = flight.shot == nil ? nil : flying
+        let launched = flight.launch(image: image, key: key, degrees: model.motion.iconRotationDegrees) {
             // The newest picture as it lands, built afresh: a later shot that took over the flight lands as its own.
             var still = Transaction(animation: nil)
             still.disablesAnimations = true
             withTransaction(still) {
                 shown = ThumbnailPicture(capture: model.lastCapture, library: model.library)
             }
+            flying = nil
         }
+        guard launched else { return false }
+        if let replaced {
+            // Its own picture, not the newest: that one is still on its way in.
+            var still = Transaction(animation: nil)
+            still.disablesAnimations = true
+            withTransaction(still) { shown = replaced }
+        }
+        flying = ThumbnailPicture(capture: capture, library: model.library)
+        return true
     }
 
-    /// A capture this session, or any photo taken here before.
+    /// A capture this session, or any photo taken here before. A photo whose preview already shows counts before it
+    /// is saved: the gallery picks it up as the save lands, and a square that shows a picture shouldn't ignore a tap.
     fileprivate static func canOpen(_ model: CameraModel) -> Bool {
-        !model.recentCaptures.isEmpty || model.library.hasRecordedAssets
+        model.lastCapture != nil || !model.recentCaptures.isEmpty || model.library.hasRecordedAssets
     }
 
     fileprivate static func showGallery(_ model: CameraModel) {

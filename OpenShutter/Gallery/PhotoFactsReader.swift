@@ -203,6 +203,11 @@ actor PlaceLookup {
     private var names: [Key: [String]] = [:]
     private var isAsking = false
 
+    /// A name already kept, which costs Apple nothing to show.
+    func known(for coordinate: CLLocationCoordinate2D) -> [String]? {
+        names[Key(coordinate)]
+    }
+
     /// Up to three lines, place first; empty when there is no name to give (offline, or nothing there). nil when
     /// the task was cancelled before an answer.
     func lines(for coordinate: CLLocationCoordinate2D) async -> [String]? {

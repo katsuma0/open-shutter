@@ -393,7 +393,7 @@ extension View {
     }
 }
 
-/// The small accent dot that marks a message or a status as live, at its leading edge or under the active mode.
+/// The small accent dot that marks a message or a status as live, at its leading edge.
 struct AccentDot: View {
     var size: CGFloat = 4
 

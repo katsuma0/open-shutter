@@ -26,9 +26,8 @@ enum InfoPanelStyle {
     static let tag = Font.caption2.weight(.semibold)
 
     /// Solid, so the numbers read the same over any photo; the camera's dark backing, a step lighter than the black
-    /// the photo sits on.
+    /// the photo sits on. The wells on it are Settings' tiles (tileSurface()).
     static let fill = Color(white: 0.07)
-    static let wellFill = Color.white.opacity(0.05)
     @MainActor static var edge: Color {
         AppearanceStore.shared.increaseContrast ? Color.white.opacity(0.3) : Theme.scrimEdge
     }
@@ -39,7 +38,8 @@ enum InfoPanelStyle {
 
     static let sideMargin: CGFloat = 8
     static let cornerRadius = Theme.Radius.sheet
-    static let wellRadius = Theme.Radius.card
+    /// A tile's corners, which tileSurface() draws, for the wells that clip what they hold.
+    static let wellRadius = Theme.Radius.tile
     static let inset: CGFloat = 16
     static let sectionGap: CGFloat = 18
     static let mapHeight: CGFloat = 132
@@ -110,7 +110,8 @@ private struct InfoPanelSurface: View, Equatable {
     var body: some View {
         let shape = UnevenRoundedRectangle(topLeadingRadius: InfoPanelStyle.cornerRadius,
                                            topTrailingRadius: InfoPanelStyle.cornerRadius, style: .continuous)
-        let entry = store.entries[version]
+        let entry = store.shownEntry(for: asset)
+        let isRead = entry?.factsRead ?? false
         VStack(spacing: 0) {
             header(entry)
             if hasShown {
@@ -129,20 +130,27 @@ private struct InfoPanelSurface: View, Equatable {
         .contentShape(shape)
         .padding(.horizontal, InfoPanelStyle.sideMargin)
         .onChange(of: isShowing, initial: true) { _, showing in
-            if showing { hasShown = true }
+            guard showing else { return }
+            hasShown = true
+            // Rising again, it takes what this page measured, not a height it held for the last one.
+            fitHeight(PanelFit(height: wantedHeight, isRead: isRead), holds: false)
         }
-        .onChange(of: wantedHeight, initial: true) { _, height in
-            if let height { motion.setOpenHeight(height) }
+        .onChange(of: PanelFit(height: wantedHeight, isRead: isRead), initial: true) { old, fit in
+            // The first measure replaces the height it opened at, which was the last photo's, maybe in another viewer.
+            fitHeight(fit, holds: old.height != nil)
         }
         .task(id: LoadRequest(version: version, isShowing: isShowing)) {
             guard isShowing else { return }
             await store.load(asset, manager: manager)
         }
         .task(id: LoadRequest(version: version, isShowing: isShowing)) {
-            // Apple limits how often an app asks for place names: only for the page the person stays on.
-            guard isShowing, asset.location != nil else { return }
-            try? await Task.sleep(for: .milliseconds(350))
-            guard !Task.isCancelled else { return }
+            // Apple limits how often an app asks for place names: only for the page the person stays on. A name
+            // already kept asks Apple nothing, so it lands before a favourite's or an edit's reading takes over.
+            guard isShowing, let coordinate = asset.location?.coordinate else { return }
+            if await PlaceLookup.shared.known(for: coordinate) == nil {
+                try? await Task.sleep(for: .milliseconds(350))
+                guard !Task.isCancelled else { return }
+            }
             await store.loadPlace(asset)
         }
     }
@@ -152,6 +160,14 @@ private struct InfoPanelSurface: View, Equatable {
         guard hasShown, headerHeight > 0, contentHeight > 0 else { return nil }
         let room = screenHeight - motion.safeTop - InfoPanelStyle.minimumPhotoRoom
         return max(min(headerHeight + contentHeight, room), headerHeight)
+    }
+
+    /// Sets the panel's height from its content. Up on a photo whose file is still being read, and holding a height it
+    /// measured here, it only grows, so the placeholder never pulls it down before the read content sets it. Once read,
+    /// it takes the content's height, which settles it even when that measures as the placeholder did.
+    private func fitHeight(_ fit: PanelFit, holds: Bool) {
+        guard let height = fit.height else { return }
+        motion.setOpenHeight(holds && isShowing && !fit.isRead ? max(height, motion.openHeight) : height)
     }
 
     /// The grip and the time: a drag here moves the panel, with a little give upward, as a sheet has.
@@ -211,6 +227,12 @@ private struct LoadRequest: Hashable {
     let isShowing: Bool
 }
 
+/// What the panel's height follows: its content's, nil until measured, and whether the facts shown are the file's.
+private struct PanelFit: Equatable {
+    let height: CGFloat?
+    let isRead: Bool
+}
+
 /// How far the panel's list is pulled past its top. A box, so a scroll doesn't redraw the panel.
 private final class PullTracker {
     var offset: CGFloat = 0
@@ -237,18 +259,23 @@ private struct InfoPanelContent: View {
                         FileBlock(facts: facts)
                     }
                 } else {
-                    // Held in the shape of a typical photo while the file is read.
-                    ExposureDeck(facts: Self.sample)
-                        .redacted(reason: .placeholder)
-                        .accessibilityHidden(true)
-                    if kind == .stack {
-                        StackStrip(stack: PhotoFacts.Stack(title: "Night", frames: "30", total: "30s"))
-                            .redacted(reason: .placeholder)
-                            .accessibilityHidden(true)
+                    // Held in a read photo's shape while the file is read, so the panel rises once, to its real
+                    // height.
+                    Group {
+                        ExposureDeck(facts: Self.sample)
+                        if kind == .stack {
+                            StackStrip(stack: PhotoFacts.Stack(title: "Night", frames: "30", total: "30s"))
+                        }
+                        SpecList(facts: Self.sample)
+                        FileBlock(facts: Self.sample)
                     }
+                    .redacted(reason: .placeholder)
+                    .accessibilityHidden(true)
                 }
             }
-            .id(AssetVersion(asset))
+            // The photo, not its version: after a favourite or an edit the readings stay in place while the file is
+            // read again, rather than fading out and back in.
+            .id(asset.localIdentifier)
             .transition(.opacity)
             if !(entry?.pictureRead ?? false) || entry?.curves != nil {
                 InfoHistogram(curves: entry?.curves ?? HistogramCurves(),
@@ -260,16 +287,32 @@ private struct InfoPanelContent: View {
         }
         .padding(.horizontal, InfoPanelStyle.inset)
         .padding(.top, 2)
-        .animation(.easeInOut(duration: 0.2), value: AssetVersion(asset))
-        .animation(.easeInOut(duration: 0.2), value: isRead)
+        .animation(Theme.Motion.fade, value: asset.localIdentifier)
+        .animation(Theme.Motion.fade, value: isRead)
+        // A new version's readings, such as an edit's tag, fade in where the old ones were.
+        .animation(Theme.Motion.fade, value: facts)
     }
 
+    /// One typical photo as the file reads, for the placeholder to draw redacted: the exposure, the camera and lens,
+    /// focal length, white balance, focus and metering, and the file's type and size.
     private static let sample: PhotoFacts = {
         var input = PhotoFacts.Input()
+        input.format = .heif
+        input.make = "Apple"
+        input.model = "iPhone 16 Pro"
+        input.lensModel = "iPhone 16 Pro back triple camera 6.765mm f/1.78"
+        input.focalLength = 6.765
+        input.focalLength35 = 24
         input.exposureSeconds = 1.0 / 120
         input.fNumber = 1.78
         input.iso = 400
         input.exposureBias = 0
+        input.exifWhiteBalance = 0
+        input.meteringMode = 5
+        input.pixelWidth = 5712
+        input.pixelHeight = 4284
+        input.fileBytes = 3_400_000
+        input.app[.focus] = "auto"
         return PhotoFacts(input)
     }()
 }
@@ -296,13 +339,12 @@ private struct InfoHeader: View {
             .accessibilityElement(children: .combine)
             Spacer(minLength: 8)
             if let mode = facts?.mode {
+                // Lit as the mode dial lights the mode in use.
                 Text(mode)
                     .font(InfoPanelStyle.tag)
                     .tracking(InfoPanelStyle.labelTracking)
                     .foregroundStyle(Theme.accent)
-                    .padding(.horizontal, 9)
-                    .padding(.vertical, 4)
-                    .overlay(Capsule().strokeBorder(Theme.accent.opacity(0.6), lineWidth: 1))
+                    .accentGlow(true)
                     .fixedSize()
                     .accessibilityLabel(mode.capitalized + " mode")
             }
@@ -337,14 +379,10 @@ private struct ExposureDeck: View {
             ViewThatFits(in: .horizontal) {
                 row(cells)
                 grid(cells)
+                column(cells)
             }
             .padding(.vertical, 12)
-            .background(InfoPanelStyle.wellFill,
-                        in: RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous)
-                    .strokeBorder(InfoPanelStyle.edge, lineWidth: 0.5)
-            }
+            .tileSurface()
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("Exposure")
             .accessibilityValue(cells.map(\.spoken).joined(separator: ". "))
@@ -391,6 +429,16 @@ private struct ExposureDeck: View {
         .fixedSize(horizontal: false, vertical: true)
     }
 
+    /// One a line, where even two side by side are wider than the panel. Last, since ViewThatFits shows its last
+    /// choice when none fits.
+    private func column(_ cells: [Cell]) -> some View {
+        VStack(alignment: .leading, spacing: 12) {
+            ForEach(cells) { cell in ExposureCell(cell: cell) }
+        }
+        .padding(.horizontal, 14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     /// Two by two, at text sizes too large for one line.
     private func grid(_ cells: [Cell]) -> some View {
         Grid(alignment: .leading, horizontalSpacing: 16, verticalSpacing: 12) {
@@ -421,12 +469,10 @@ private struct ExposureCell: View {
 
 // MARK: - Stack
 
-/// How a NIGHT or LONG shot was made: its frames, the light they add up to, and LONG's blend.
+/// How a NIGHT or LONG shot was made: its frames, the light they add up to, and LONG's blend. The scene's symbol in
+/// the accent says the app stacked it.
 private struct StackStrip: View {
     let stack: PhotoFacts.Stack
-    // The placeholder strip shown while the file loads has made-up numbers, so it draws no wave of its own.
-    @Environment(\.redactionReasons) private var redaction
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let symbol = stack.scene.map { Image(firstAvailableSystemName: $0.symbolNames) }
@@ -440,13 +486,6 @@ private struct StackStrip: View {
                 Text(stack.title)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(InfoPanelStyle.primary)
-                    .layoutPriority(1)
-                if let trace = StackTrace(stack: stack), redaction.isEmpty, !typeSize.isAccessibilitySize {
-                    Spacer(minLength: 12)
-                    StackWave(trace: trace)
-                        .frame(minWidth: 40, idealWidth: 84, maxWidth: 84)
-                        .frame(height: 18)
-                }
             }
             let stats = self.stats
             if !stats.isEmpty {
@@ -465,16 +504,7 @@ private struct StackStrip: View {
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(12)
-        .background(InfoPanelStyle.wellFill,
-                    in: RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous))
-        .overlay(alignment: .leading) {
-            // The accent along the edge: a shot the app stacked, as the night plan's pill marks it.
-            Theme.accent
-                .frame(width: 2.5)
-                .padding(.vertical, 12)
-                .accessibilityHidden(true)
-        }
-        .clipShape(RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous))
+        .tileSurface()
         .accessibilityElement(children: .combine)
     }
 
@@ -493,118 +523,6 @@ private struct StackStrip: View {
     }
 }
 
-/// The shape of one stack's wave, taken from its numbers so two shots rarely draw the same line: more frames lay
-/// more faint lines under the main one, as the frames were laid over each other, and a longer total calms the wave,
-/// as the phone had to keep still for it.
-private struct StackTrace: Equatable {
-    /// Height against the strip's room, 0 to 1.
-    let amplitude: Double
-    /// Where along its flow the wave rests, in MotionWave's cycles.
-    let phase: Double
-    /// Faint lines under the main one, 1 to 3.
-    let echoes: Int
-
-    init?(stack: PhotoFacts.Stack) {
-        let frames = stack.frames.flatMap(Self.leadingNumber)
-        let seconds = stack.total.flatMap(Self.seconds)
-        guard frames != nil || seconds != nil else { return nil }
-        let kept = frames ?? 1
-        let calm = min(log10(1 + (seconds ?? 1)) / 3, 1)
-        amplitude = 0.62 - 0.3 * calm
-        let seed = Double(kept) * 0.137 + (seconds ?? 0) * 0.011
-        phase = seed.truncatingRemainder(dividingBy: 1) * MotionWave.flowPeriod
-        echoes = min(max(kept / 10, 1), 3)
-    }
-
-    /// 28 from "28 of 30".
-    private static func leadingNumber(_ text: String) -> Int? {
-        Int(text.prefix { $0.isNumber })
-    }
-
-    /// Seconds from the panel's "30s", "2m 5s", "1h 2m", "0.5s".
-    private static func seconds(_ text: String) -> Double? {
-        var total = 0.0
-        var number = ""
-        var found = false
-        for character in text {
-            if character.isNumber || character == "." {
-                number.append(character)
-                continue
-            }
-            guard let value = Double(number) else { number = ""; continue }
-            switch character {
-            case "h": total += value * 3600
-            case "m": total += value * 60
-            case "s": total += value
-            default: continue
-            }
-            found = true
-            number = ""
-        }
-        return found ? total : nil
-    }
-}
-
-/// The stack's wave at rest, drawn as the steady sign draws its line: a main stroke over fainter ones, running out
-/// clear at both ends. Still, so it never asks for frames.
-private struct StackWave: View {
-    let trace: StackTrace
-
-    var body: some View {
-        let accent = Theme.accent
-        Canvas { context, size in
-            let room = CGRect(origin: .zero, size: size).insetBy(dx: 0, dy: 1.5)
-            guard room.width > 1, room.height > 1 else { return }
-            let ink = GraphicsContext.Shading.linearGradient(
-                Gradient(stops: Self.fade.map { .init(color: accent.opacity($0.opacity), location: $0.location) }),
-                startPoint: CGPoint(x: room.minX, y: room.midY), endPoint: CGPoint(x: room.maxX, y: room.midY))
-            let reach = Double(room.height / 2)
-            for index in 0..<trace.echoes {
-                let echo = Self.echoes[index]
-                context.opacity = echo.opacity
-                let path = Self.path(lift: trace.amplitude * echo.scale * reach, phase: trace.phase - echo.lag,
-                                     in: room)
-                context.stroke(path, with: ink, style: StrokeStyle(lineWidth: 1, lineCap: .round, lineJoin: .round))
-            }
-            context.opacity = 0.9
-            let path = Self.path(lift: trace.amplitude * reach, phase: trace.phase, in: room)
-            context.stroke(path, with: ink, style: StrokeStyle(lineWidth: 1.5, lineCap: .round, lineJoin: .round))
-        }
-        .accessibilityHidden(true)
-    }
-
-    /// The steady sign's two echoes and a third for the longest stacks: height against the main wave, lag in
-    /// cycles, strength.
-    private static let echoes: [(scale: Double, lag: Double, opacity: Double)] = [
-        (0.6, 0.07, 0.45),
-        (-0.35, 0.14, 0.3),
-        (0.25, 0.21, 0.22),
-    ]
-
-    private static func path(lift: Double, phase: Double, in rect: CGRect) -> Path {
-        var path = Path()
-        let count = max(Int(rect.width.rounded(.up)), 2)
-        for index in 0...count {
-            let along = Double(index) / Double(count)
-            let point = CGPoint(x: rect.minX + rect.width * CGFloat(along),
-                                y: rect.midY - CGFloat(lift * MotionWave.shape(at: along, phase: phase)))
-            if index == 0 { path.move(to: point) } else { path.addLine(to: point) }
-        }
-        return path
-    }
-
-    /// Clear at both ends and full across the middle, eased like the steady sign's line so no end shows as an edge.
-    private static let fade: [(location: CGFloat, opacity: Double)] = {
-        let ramp: CGFloat = 0.22
-        let steps = 6
-        let rising = (0...steps).map { step -> (location: CGFloat, opacity: Double) in
-            let t = Double(step) / Double(steps)
-            return (location: ramp * CGFloat(t), opacity: t * t * (3 - 2 * t))
-        }
-        return rising + rising.reversed().map { (location: 1 - $0.location, opacity: $0.opacity) }
-    }()
-}
-
 // MARK: - Specs
 
 /// The rest of the shot, a label and a value a line: the camera and lens, then how colour, focus and light were
@@ -612,24 +530,44 @@ private struct StackWave: View {
 private struct SpecList: View {
     let facts: PhotoFacts
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         let rows = Self.rows(facts)
         if !rows.isEmpty {
-            Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 9) {
-                ForEach(rows) { row in
-                    GridRow {
-                        InfoLabel(text: row.label)
-                            .gridColumnAlignment(.leading)
-                            .accessibilityHidden(true)
-                        SpecValue(row: row)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .accessibilityElement(children: .ignore)
-                            .accessibilityLabel(row.label)
-                            .accessibilityValue(row.spoken)
+            if typeSize.isAccessibilitySize {
+                // Beside a label column this wide a value keeps only scraps, so each label sits over its value. By
+                // the text size rather than by fit, so the panel keeps one shape from photo to photo.
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(rows) { row in
+                        VStack(alignment: .leading, spacing: 3) {
+                            InfoLabel(text: row.label)
+                                .accessibilityHidden(true)
+                            valueCell(row)
+                        }
+                    }
+                }
+            } else {
+                Grid(alignment: .leadingFirstTextBaseline, horizontalSpacing: 14, verticalSpacing: 9) {
+                    ForEach(rows) { row in
+                        GridRow {
+                            InfoLabel(text: row.label)
+                                .gridColumnAlignment(.leading)
+                                .accessibilityHidden(true)
+                            valueCell(row)
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func valueCell(_ row: Row) -> some View {
+        SpecValue(row: row)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(row.label)
+            .accessibilityValue(row.spoken)
     }
 
     struct Row: Identifiable {
@@ -671,6 +609,8 @@ private struct SpecList: View {
 private struct SpecValue: View {
     let row: SpecList.Row
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 2) {
@@ -687,7 +627,8 @@ private struct SpecValue: View {
                     .foregroundStyle(InfoPanelStyle.secondary)
             }
         }
-        .lineLimit(1)
+        // At the accessibility sizes a long value wraps rather than cuts, even with the row to itself.
+        .lineLimit(typeSize.isAccessibilitySize ? nil : 1)
         .minimumScaleFactor(0.8)
     }
 }
@@ -771,12 +712,8 @@ private struct InfoHistogram: View {
                     .equatable()
             }
             .frame(height: InfoPanelStyle.histogramHeight)
-            .background(InfoPanelStyle.wellFill, in: RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous))
             .clipShape(RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous)
-                    .strokeBorder(InfoPanelStyle.edge, lineWidth: 0.5)
-            }
+            .tileSurface()
             if clipping.shadows || clipping.highlights {
                 HStack {
                     if clipping.shadows { ClipMark(text: "Shadows clip") }
@@ -918,10 +855,8 @@ private struct InfoMap: View {
         .mapControlVisibility(.hidden)
         .frame(height: InfoPanelStyle.mapHeight)
         .clipShape(RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: InfoPanelStyle.wellRadius, style: .continuous)
-                .strokeBorder(InfoPanelStyle.edge, lineWidth: 0.5)
-        }
+        // The tile's fill shows only until the map draws; its rim only with Increase Contrast.
+        .tileSurface()
         .overlay {
             Button {
                 openMaps()
@@ -931,7 +866,9 @@ private struct InfoMap: View {
             .buttonStyle(.plain)
         }
         .onChange(of: spot) { _, spot in
-            withAnimation {
+            // The panel's own fade: with Reduce Motion it is none, and the map moves to the new place at once, as the
+            // rest of the panel does.
+            withAnimation(Theme.Motion.fade) {
                 camera = .region(spot.region)
             }
         }
@@ -994,14 +931,19 @@ private struct ViewCone: Shape {
 private struct InfoLabel: View {
     let text: String
 
+    @Environment(\.dynamicTypeSize) private var typeSize
+
     var body: some View {
+        // As Settings' tile labels: at the accessibility sizes spaced capitals give way to the word as it is spelled,
+        // which wraps, since WHITE BALANCE spread out is wider than a phone's row there.
+        let large = typeSize.isAccessibilitySize
         Text(text)
             .font(InfoPanelStyle.label)
-            .tracking(InfoPanelStyle.labelTracking)
-            .textCase(.uppercase)
+            .tracking(large ? 0 : InfoPanelStyle.labelTracking)
+            .textCase(large ? nil : .uppercase)
             .foregroundStyle(InfoPanelStyle.tertiary)
-            .lineLimit(1)
-            .fixedSize()
+            .lineLimit(large ? nil : 1)
+            .fixedSize(horizontal: !large, vertical: true)
     }
 }
 
@@ -1037,23 +979,26 @@ private struct ToneValue: View {
     }
 }
 
-/// A file tag, outlined like a chip; the file type leads, filled.
+/// A file tag, outlined like a chip; the file type leads, filled. The placeholder outlines them all, so a white chip
+/// doesn't stand out among the gray while the file is read.
 private struct InfoTag: View {
     let text: String
     let spoken: String
     var isLead = false
+    @Environment(\.redactionReasons) private var redaction
 
     var body: some View {
+        let filled = isLead && redaction.isEmpty
         Text(text)
             .font(InfoPanelStyle.tag)
             .tracking(0.4)
-            .foregroundStyle(isLead ? Color.black : InfoPanelStyle.primary.opacity(0.85))
+            .foregroundStyle(filled ? Color.black : InfoPanelStyle.primary.opacity(0.85))
             .lineLimit(1)
             .fixedSize()
             .padding(.horizontal, 8)
             .padding(.vertical, 3)
             .background {
-                if isLead {
+                if filled {
                     Capsule().fill(Color.white.opacity(0.85))
                 } else {
                     Capsule().strokeBorder(InfoPanelStyle.edge, lineWidth: 1)

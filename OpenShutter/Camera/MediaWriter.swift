@@ -207,6 +207,21 @@ enum MediaWriter {
         throw CameraError.captureFailed("The cropped photo couldn't be encoded.")
     }
 
+    /// The small preview the camera embeds in `data`, upright and cut to `aspect` as crop(_:to:quality:) will cut the
+    /// photo, for the thumbnail to show while the photo is still being cropped and saved. Never decodes the photo
+    /// itself, which at 48 MP takes a noticeable moment; nil when the file carries no preview big enough.
+    static func preview(of data: Data, aspect: AspectRatio) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 else {
+            return nil
+        }
+        let index = CGImageSourceGetPrimaryImageIndex(source)
+        let properties = CGImageSourceCopyPropertiesAtIndex(source, index, nil) as? [CFString: Any] ?? [:]
+        let photo = displayedSize(width: intValue(properties[kCGImagePropertyPixelWidth]) ?? 0,
+                                  height: intValue(properties[kCGImagePropertyPixelHeight]) ?? 0,
+                                  orientation: imageOrientation(in: properties))
+        return croppedPreview(source, index: index, aspect: aspect, photo: photo)
+    }
+
     /// Small upright preview of encoded data, honouring EXIF orientation.
     static func thumbnail(from data: Data, maxPixelSize: Int) -> CGImage? {
         guard maxPixelSize > 0,

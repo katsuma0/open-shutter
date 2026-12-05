@@ -9,6 +9,8 @@ import CameraCore
 struct PhotoEditorView: View {
     let asset: PHAsset
     let library: CaptureLibrary
+    /// Save as copy hands the new photo's identifier back before the editor closes, so the viewer can move to it.
+    let onCopied: (String) -> Void
 
     @State private var session: PhotoEditSession
     @State private var tab = EditorTab.adjust
@@ -17,11 +19,15 @@ struct PhotoEditorView: View {
     @State private var isConfirmingDiscard = false
     @State private var isConfirmingRevert = false
     @State private var failure: String?
+    /// The photo as it shows now, from the cache the viewer just drew from, in the frame until the edit's own preview
+    /// is drawn.
+    @State private var standIn: UIImage?
     @Environment(\.dismiss) private var dismiss
 
-    init(asset: PHAsset, library: CaptureLibrary) {
+    init(asset: PHAsset, library: CaptureLibrary, onCopied: @escaping (String) -> Void) {
         self.asset = asset
         self.library = library
+        self.onCopied = onCopied
         _session = State(initialValue: PhotoEditSession(asset: asset, library: library))
     }
 
@@ -31,29 +37,51 @@ struct PhotoEditorView: View {
             EditorTopBar(session: session, cancel: cancel, done: done, saveCopy: saveCopy) {
                 isConfirmingRevert = true
             }
-            EditorCanvas(session: session, showsGrid: isStraightening) {
+            EditorCanvas(session: session, standIn: standIn, showsGrid: isStraightening) {
                 dismiss()
             }
             EditorToolPanel(session: session, tab: $tab, adjustment: $adjustment, isStraightening: $isStraightening)
                 .disabled(!isReady)
                 .opacity(session.status == .ready ? 1 : 0.4)
+                .animation(Theme.Motion.fade, value: session.status == .ready)
         }
         .background(Theme.background.ignoresSafeArea())
         .overlay {
-            if let activity = session.activity {
-                EditorBusyOverlay(activity: activity)
+            // A container that stays, so the card's coming and going can fade.
+            ZStack {
+                if let activity = session.activity {
+                    EditorBusyOverlay(activity: activity)
+                        .transition(.opacity)
+                }
             }
+            .animation(Theme.Motion.fade, value: session.activity != nil)
         }
         .tint(Theme.accent)
         .preferredColorScheme(.dark)
         .statusBarHidden(true)
         // A swipe that closes the cover would lose the edit, or leave a save running behind it.
         .interactiveDismissDisabled(session.hasChanges || session.activity != nil)
+        // The same rule keeps a widget or a control from closing the gallery over the edit.
+        .onChange(of: session.hasChanges || session.activity != nil, initial: true) { _, held in
+            library.editorHoldsEdit = held
+        }
         .task {
             await session.load()
         }
+        .task {
+            // PhotoKit hands back the photo as it shows now, which is what a restored edit's first preview draws,
+            // so the preview takes over in place.
+            let side: CGFloat = 1600
+            for await update in AssetRequests.fullImage(for: asset, pixelSize: CGSize(width: side, height: side),
+                                                         manager: library.imageManager) {
+                if case .value(let image, let isFinal) = update, isFinal || standIn == nil {
+                    standIn = image
+                }
+            }
+        }
         .onDisappear {
             session.close()
+            library.editorHoldsEdit = false
         }
         .confirmationDialog("Discard changes?", isPresented: $isConfirmingDiscard, titleVisibility: .visible) {
             Button("Discard changes", role: .destructive) {
@@ -105,7 +133,8 @@ struct PhotoEditorView: View {
     private func saveCopy() {
         guard session.activity == nil else { return }
         Task {
-            if await session.saveCopy() {
+            if let copyID = await session.saveCopy() {
+                onCopied(copyID)
                 dismiss()
             } else {
                 failure = "The copy couldn't be saved."
@@ -190,9 +219,12 @@ private struct EditorTopBar: View {
 
 // MARK: - Picture
 
-/// The edit at preview size. Touch and hold shows the photo without it.
+/// The edit at preview size. Touch and hold shows the photo without it. Until the preview is drawn, the photo as it
+/// shows now stands in, so the editor opens on the photo rather than on a spinner.
 private struct EditorCanvas: View {
     let session: PhotoEditSession
+    /// The photo as it shows now; nil until PhotoKit has handed it over.
+    let standIn: UIImage?
     /// The thirds grid, while the straighten dial is held.
     let showsGrid: Bool
     let close: () -> Void
@@ -206,7 +238,18 @@ private struct EditorCanvas: View {
         ZStack {
             switch session.status {
             case .loading:
-                EditorLoading(progress: session.downloadProgress)
+                if let standIn {
+                    standInPicture(standIn)
+                    // Only an original coming down from iCloud keeps the editor waiting long enough to say so.
+                    if session.downloadProgress != nil {
+                        EditorLoading(progress: session.downloadProgress)
+                            .padding(.horizontal, 28)
+                            .padding(.vertical, 22)
+                            .cameraGlass(in: RoundedRectangle(cornerRadius: Theme.Radius.sheet, style: .continuous))
+                    }
+                } else {
+                    EditorLoading(progress: session.downloadProgress)
+                }
             case .unavailable(let text):
                 EditorNotice(text: text, close: close)
             case .ready:
@@ -226,6 +269,9 @@ private struct EditorCanvas: View {
                         .accessibilityAction(named: Text(isComparing ? "Show the edit" : "Show the original")) {
                             isComparingForVoiceOver.toggle()
                         }
+                } else if let standIn {
+                    // A restored edit's first preview is still drawing.
+                    standInPicture(standIn)
                 } else {
                     ProgressView()
                         .tint(Theme.primaryText)
@@ -253,11 +299,24 @@ private struct EditorCanvas: View {
         }
     }
 
-    /// Down is the original, up is the edit again. Gesture state resets by itself however the touch ends.
+    /// Drawn where the preview will be, the same size, so the preview takes over without a jump.
+    private func standInPicture(_ image: UIImage) -> some View {
+        Image(uiImage: image)
+            .resizable()
+            .scaledToFit()
+            .accessibilityLabel(Text("Photo"))
+    }
+
+    /// A hold shows the original, and lifting shows the edit again. The hold has to last a moment first, so a stray
+    /// touch, or one that moves before then, never flashes the unedited photo. Gesture state resets by itself however
+    /// the touch ends.
     private var compare: some Gesture {
-        DragGesture(minimumDistance: 0)
-            .updating($isPressing) { _, pressing, _ in
-                pressing = true
+        LongPressGesture(minimumDuration: 0.2)
+            .sequenced(before: DragGesture(minimumDistance: 0))
+            .updating($isPressing) { value, pressing, _ in
+                if case .second(true, _) = value {
+                    pressing = true
+                }
             }
     }
 }

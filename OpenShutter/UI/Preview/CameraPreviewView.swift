@@ -52,10 +52,10 @@ struct ViewfinderAccessibilityTarget: View {
             .position(x: rect.midX, y: rect.midY)
             // Touches go to the picture's gesture recognizers underneath.
             .allowsHitTesting(false)
-            // The quick settings panel covers the top of the picture and a touch beside it only closes the panel,
-            // so VoiceOver keeps to the panel too; its escape closes it. The Camera Control's overlay hides the
-            // panel without closing it, and the viewfinder is back while it shows.
-            .accessibilityHidden(model.isDrawerOpen && !model.controlsFullscreen)
+            // The quick settings panel or a top bar strip covers the top of the picture and a touch beside it only
+            // puts it away, so VoiceOver keeps to it too; its escape puts it away. The Camera Control's overlay hides
+            // the panel without closing it, and the viewfinder is back while it shows.
+            .accessibilityHidden(CameraPanels.coverTop(model) && !model.controlsFullscreen)
     }
 }
 

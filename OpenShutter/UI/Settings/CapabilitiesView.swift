@@ -39,6 +39,7 @@ struct CapabilitiesView: View {
                         Text(footer)
                     }
                 }
+                .listRowBackground(Theme.Tile.fill)
             }
 
             Section {
@@ -54,8 +55,12 @@ struct CapabilitiesView: View {
                 Text("Formats (\(formats.count))")
                     .settingsHeader()
             }
+            .listRowBackground(Theme.Tile.fill)
         }
         .listStyle(.insetGrouped)
+        // The menu's black and tile gray, rather than the sheet's own grays, so the page reads as part of Settings.
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
         .textSelection(.enabled)
         .navigationTitle("This camera")
         .navigationBarTitleDisplayMode(.inline)

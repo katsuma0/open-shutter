@@ -3,7 +3,7 @@ import PhotosUI
 import _PhotosUI_SwiftUI
 import UniformTypeIdentifiers
 
-/// Settings > Photo info: pick a picture from Photos or Files and see everything saved in it. The picker runs
+/// Settings > Setup > Photo info: pick a picture from Photos or Files and see everything saved in it. The picker runs
 /// outside the app, so this needs no library access; the file is read from a copy that goes when the page closes.
 struct PhotoInfoToolView: View {
     @State private var tool = PhotoInfoTool()
@@ -28,9 +28,13 @@ struct PhotoInfoToolView: View {
                 Text("The photo you pick stays as it is. Photo info reads a copy and deletes it when you leave this page.")
             }
             .disabled(tool.isOpening)
+            .listRowBackground(Theme.Tile.fill)
             PickedSection(tool: tool)
         }
         .listStyle(.insetGrouped)
+        // The menu's black and tile gray, rather than the sheet's own grays, so the page reads as part of Settings.
+        .scrollContentBackground(.hidden)
+        .background(Theme.background.ignoresSafeArea())
         .navigationTitle("Photo info")
         .navigationBarTitleDisplayMode(.inline)
         .navigationDestination(item: $tool.shown) { file in
@@ -65,11 +69,13 @@ private struct PickedSection: View {
                 }
                 .accessibilityElement(children: .combine)
             }
+            .listRowBackground(Theme.Tile.fill)
         case .failed(let message):
             Section {
                 Text(message)
                     .foregroundStyle(.secondary)
             }
+            .listRowBackground(Theme.Tile.fill)
         case .idle:
             EmptyView()
         }
@@ -97,6 +103,7 @@ private struct PickedSection: View {
                     Text("This photo also has a RAW file, with its own details.")
                 }
             }
+            .listRowBackground(Theme.Tile.fill)
         }
     }
 }

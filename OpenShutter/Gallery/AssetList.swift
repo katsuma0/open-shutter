@@ -100,6 +100,36 @@ enum AssetRequests {
         image(for: asset, pixelSize: pixelSize, contentMode: .aspectFit, manager: manager, reportsProgress: true)
     }
 
+    /// What every picture request asks with: a quick soft frame first, then the sharp one, from iCloud where
+    /// "Optimize iPhone Storage" keeps only small versions on the phone. One place, because the cache hands a
+    /// preheated picture only to a request made with the options it was preheated with.
+    static func imageOptions() -> PHImageRequestOptions {
+        let options = PHImageRequestOptions()
+        options.deliveryMode = .opportunistic
+        options.resizeMode = .fast
+        options.isNetworkAccessAllowed = true
+        return options
+    }
+
+    /// What a viewer page asks for: twice the page's pixels, so a pinch has detail to show before it goes soft. In
+    /// whole pixels, so a layout pass that moves by a fraction doesn't start the request again. The viewer preheats
+    /// its neighbours at the same size, the only one at which the cache can answer the page.
+    static func pagePixelSize(points: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(width: wholePixels(points.width * scale * 2), height: wholePixels(points.height * scale * 2))
+    }
+
+    /// What a video page asks for its still frame: the page's own pixels, as a video doesn't zoom. Whole pixels, for
+    /// the same reason as a photo page's.
+    static func posterPixelSize(points: CGSize, scale: CGFloat) -> CGSize {
+        CGSize(width: wholePixels(points.width * scale), height: wholePixels(points.height * scale))
+    }
+
+    /// A layout pass can hand over a size that isn't finite, which PageRequest's Int(_:) can't take.
+    private static func wholePixels(_ value: CGFloat) -> CGFloat {
+        guard value.isFinite, value >= 1 else { return 1 }
+        return min(value, 16_384).rounded(.up)
+    }
+
     static func livePhoto(for asset: PHAsset, pixelSize: CGSize,
                           manager: PHImageManager) -> AsyncStream<AssetUpdate<PHLivePhoto>> {
         stream(start: { continuation in
@@ -120,12 +150,17 @@ enum AssetRequests {
         }, cancel: { manager.cancelImageRequest($0) })
     }
 
-    /// Something to play a video with. iCloud videos stream.
-    static func playerItem(for asset: PHAsset, manager: PHImageManager) async -> AVPlayerItem? {
+    /// Something to play a video with. iCloud videos stream. `progress` gets the share of a download from iCloud, 0 to
+    /// 1, on PhotoKit's queue, when PhotoKit reports one.
+    static func playerItem(for asset: PHAsset, manager: PHImageManager,
+                           progress: (@Sendable (Double) -> Void)? = nil) async -> AVPlayerItem? {
         await first(of: stream(start: { (continuation: AsyncStream<AVPlayerItem>.Continuation) in
             let options = PHVideoRequestOptions()
             options.isNetworkAccessAllowed = true
             options.deliveryMode = .automatic
+            if let progress {
+                options.progressHandler = { share, _, _, _ in progress(share) }
+            }
             return manager.requestPlayerItem(forVideo: asset, options: options) { item, _ in
                 if let item {
                     continuation.yield(item)
@@ -257,11 +292,7 @@ enum AssetRequests {
     private static func image(for asset: PHAsset, pixelSize: CGSize, contentMode: PHImageContentMode,
                               manager: PHImageManager, reportsProgress: Bool) -> AsyncStream<AssetUpdate<UIImage>> {
         stream(start: { continuation in
-            let options = PHImageRequestOptions()
-            options.deliveryMode = .opportunistic
-            options.resizeMode = .fast
-            // "Optimize iPhone Storage" keeps only small versions on the phone.
-            options.isNetworkAccessAllowed = true
+            let options = imageOptions()
             if reportsProgress {
                 options.progressHandler = { progress, _, _, _ in
                     continuation.yield(.progress(progress))

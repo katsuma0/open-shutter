@@ -167,7 +167,7 @@ private struct CameraLayout: View {
                 // The Camera Control's overlay hides these four layers: VoiceOver leaves them too.
                 DrawerLayer(model: model, furniture: furniture,
                             catcherHeight: max(0, (controlsTop ?? size.height) - topBarBottom),
-                            timerSheetRequested: $timerSheetShown)
+                            width: size.width, timerSheetRequested: $timerSheetShown)
                     .padding(.top, topBarBottom)
                     .opacity(fullscreen ? 0 : 1)
                     .allowsHitTesting(!fullscreen)
@@ -194,8 +194,8 @@ private struct CameraLayout: View {
                         .accessibilityHidden(fullscreen)
                 }
 
-                // Drawn after the drawer so the drawer slides out from underneath it.
-                TopBar(model: model, timerSheetRequested: $timerSheetShown, settingsZoom: settingsZoom)
+                // Drawn after the drawer so the drawer and the strips slide out from underneath it.
+                TopBar(model: model, settingsZoom: settingsZoom)
                     .frame(width: size.width)
                     .padding(.top, insets.top)
                     .opacity(fullscreen ? 0 : 1)
@@ -239,6 +239,8 @@ private struct CameraLayout: View {
             if let dial = model.activeDial, !Self.dialAllowed(dial, in: newMode) {
                 model.activeDial = nil
             }
+            // A strip's button can dim or give way in the new mode, as VIDEO's timer and format do.
+            CameraPanels.shared.close()
             // Video needs a session reconfiguration, which takes longer than a photo mode change. A change of scene
             // inside NIGHT is no change of mode on screen, and PHOTO's shutter dial is still being turned when its
             // first tick leads into MANUAL: neither gets the veil. Every other change does, dial open or not.
@@ -283,21 +285,26 @@ private struct CameraLayout: View {
             }
         }
         .onChange(of: model.activity) { _, activity in
-            // An open drawer would cover the Stop button and let settings change under a running shot.
-            guard model.isDrawerOpen, Self.closesDrawer(activity) else { return }
-            withAnimation(Theme.spring) { model.isDrawerOpen = false }
+            // An open panel would cover the Stop button and let settings change under a running shot.
+            guard Self.closesDrawer(activity) else { return }
+            CameraPanels.closeAll(model)
         }
         .onChange(of: model.bracketInProgress) { _, running in
             // A bracket is a long capture with a Stop button too, though its activity is the brief .capturing
             // that a single photo passes through.
-            guard running, model.isDrawerOpen else { return }
-            withAnimation(Theme.spring) { model.isDrawerOpen = false }
+            guard running else { return }
+            CameraPanels.closeAll(model)
         }
         .onChange(of: model.intervalometer != nil) { _, running in
             // The model is idle between an intervalometer's shots, but the sequence's status and its Stop are up:
             // the panel would cover them, and its catcher would take the tap meant for Stop.
-            guard running, model.isDrawerOpen else { return }
-            withAnimation(Theme.spring) { model.isDrawerOpen = false }
+            guard running else { return }
+            CameraPanels.closeAll(model)
+        }
+        .onChange(of: model.isSettingsPresented || model.isReviewPresented) { _, covered in
+            // Settings and the gallery cover the camera; a strip left open would still be there behind them.
+            guard covered else { return }
+            CameraPanels.shared.close()
         }
         .onChange(of: model.settings.controls.haptics, initial: true) { _, enabled in
             Haptics.isEnabled = enabled
@@ -516,9 +523,9 @@ private struct HistogramSlot: View {
         let width = steady.onSide
             ? min(HistogramView.width(openWidth: open.width), max(open.width - 2 * SteadyRoom.sideReach, 0))
             : HistogramView.width(openWidth: open.width)
-        // Under the quick settings panel's glass the curves would only smear behind its first row. The Camera
+        // Under the quick settings panel's glass, or a strip's, the curves would only smear behind it. The Camera
         // Control's overlay hides the panel without closing it, and the histogram is back for as long as it shows.
-        let underPanel = model.isDrawerOpen && !model.controlsFullscreen
+        let underPanel = CameraPanels.coverTop(model) && !model.controlsFullscreen
         ZStack(alignment: .top) {
             // Under the battery saver's black layer and the panel the analysis isn't read, so nothing here redraws.
             if model.histogramOnScreen, !underPanel, let histogram = model.analysis?.histogram {
@@ -614,6 +621,7 @@ private struct SteadyStatusPlacement: View {
     private static let margin: CGFloat = 12
 
     var body: some View {
+        let covered = CameraPanels.coverTop(model)
         SteadyBanner(model: model)
             .frame(width: max(open.width, 0))
             .onGeometryChange(for: CGFloat.self) { geometry in
@@ -628,13 +636,13 @@ private struct SteadyStatusPlacement: View {
             .frame(width: max(open.width, 0), height: max(open.height, 0), alignment: .top)
             .position(x: open.midX, y: open.midY)
             .frameMotion(value: open)
-            // Under the quick settings panel's glass the words would only smear behind its first row. Faded, not
+            // Under the quick settings panel's glass, or a strip's, the words would only smear behind it. Faded, not
             // removed, so the furniture it moved down keeps its place. It stays faded under the Camera Control's
             // overlay, which hides the panel without closing it: the model drops the sign there, and fading back in
             // would only show the sign leaving, through the panel as that fades out.
-            .opacity(model.isDrawerOpen ? 0 : 1)
-            .animation(Theme.snappy, value: model.isDrawerOpen)
-            .accessibilityHidden(model.isDrawerOpen)
+            .opacity(covered ? 0 : 1)
+            .animation(Theme.snappy, value: covered)
+            .accessibilityHidden(covered)
             .allowsHitTesting(false)
     }
 }
@@ -719,9 +727,10 @@ private struct ToastLayer: View {
     }
 
     /// How far down the open part of the frame a toast starts, upright: under the histogram's place and the steady
-    /// status above it, under the badge column where that reaches lower, and under the quick settings panel while it
-    /// is open. Never so low that a two-line message would reach under the controls: where the open part is short,
-    /// as with a tall dial open on a small phone, it rises over the furniture instead, which it is drawn above.
+    /// status above it, under the badge column where that reaches lower, and under the quick settings panel or a
+    /// strip while one is open. Never so low that a two-line message would reach under the controls: where the open
+    /// part is short, as with a tall dial open on a small phone, it rises over the furniture instead, which it is
+    /// drawn above.
     private func portraitInset() -> CGFloat {
         var top = TopFurniture.belowHistogram + furniture.steady.top
         let column = furniture.badgeColumnHeight
@@ -729,7 +738,7 @@ private struct ToastLayer: View {
             let shift = furniture.badgeShift(histogramShown: model.histogramOnScreen)
             top = max(top, 10 + shift + column + 8)
         }
-        if model.isDrawerOpen, !model.controlsFullscreen {
+        if CameraPanels.coverTop(model), !model.controlsFullscreen {
             top = max(top, panelTop + furniture.panelHeight + 8 - open.minY)
         }
         return max(0, min(top, open.height - Self.lowestRoom))
@@ -746,9 +755,14 @@ private struct ToastLayer: View {
     }
 }
 
-private struct ToastCapsule: View {
+/// A short message in a glass capsule: the camera's toasts, and the gallery viewer's note after Save as copy, so the
+/// two say things the same way.
+struct ToastCapsule: View {
     let toast: Toast
     let lineLimit: Int
+    /// The gallery viewer passes a text style, so its note grows with the system text size as the rest of the gallery
+    /// does. nil keeps the camera's own label size, which the room a toast keeps above the controls is measured for.
+    var font: Font? = nil
 
     var body: some View {
         HStack(spacing: 8) {
@@ -762,7 +776,7 @@ private struct ToastCapsule: View {
                 .multilineTextAlignment(.center)
                 .lineLimit(lineLimit)
         }
-        .font(Theme.labelFont)
+        .font(font ?? Theme.labelFont)
         .foregroundStyle(Theme.primaryText)
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
@@ -828,12 +842,16 @@ private struct StatusCard: View {
 
 // MARK: - Drawer
 
+/// What hangs under the top bar: the quick settings panel, or the strip of a bar button's values, with a clear
+/// catcher over the picture below it while either is open.
 private struct DrawerLayer: View {
     let model: CameraModel
     /// Where the panel's height goes, for the toasts that go under it.
     let furniture: TopFurniture
-    /// From the top bar's bottom edge to the controls' top: a tap there closes the drawer.
+    /// From the top bar's bottom edge to the controls' top: a tap there puts the panel or the strip away.
     let catcherHeight: CGFloat
+    /// The screen's width, which the bar's buttons are spaced across, for a strip to grow out of its button.
+    let width: CGFloat
     @Binding var timerSheetRequested: Bool
     @Environment(\.accessibilityReduceMotion) private var systemReduceMotion
 
@@ -842,48 +860,71 @@ private struct DrawerLayer: View {
 
     var body: some View {
         let isOpen = model.isDrawerOpen
+        let strip = CameraPanels.shared.strip
         // The app's own Reduce motion switch counts as much as the system's.
         let reduceMotion = systemReduceMotion || AppearanceStore.shared.reduceMotion
         ZStack(alignment: .top) {
-            if isOpen {
-                // A tap or a swipe on the viewfinder closes the drawer instead of moving focus behind it.
+            if isOpen || strip != nil {
+                // A tap or a swipe on the viewfinder puts it away instead of moving focus behind it.
                 Color.clear
                     .frame(maxWidth: .infinity)
                     .frame(height: catcherHeight)
-                    .closesDrawer(model)
-                QuickSettingsDrawer(model: model, timerSheetRequested: $timerSheetRequested)
-                    // Its size, not its frame, which the slide moves: a message that arrives while the panel is open
-                    // goes under it.
-                    .onGeometryChange(for: CGFloat.self) { geometry in
-                        geometry.size.height
-                    } action: { height in
-                        if furniture.panelHeight != height { furniture.panelHeight = height }
-                    }
+                    .closesPanels(model)
+            }
+            if isOpen {
+                QuickSettingsDrawer(model: model, timerSheetRequested: $timerSheetRequested,
+                                    room: catcherHeight - Self.panelGap)
+                    .modifier(PanelHeightReport(furniture: furniture))
                     .padding(.top, Self.panelGap)
                     // With Reduce Motion the drawer fades in place instead of sliding down.
                     .transition(reduceMotion ? .opacity : .move(edge: .top).combined(with: .opacity))
+            }
+            if let strip {
+                BarStripPanel(model: model, kind: strip, timerSheetRequested: $timerSheetRequested)
+                    .modifier(PanelHeightReport(furniture: furniture))
+                    .padding(.top, Self.panelGap)
+                    // One strip per button, so the old one folds back into its button as the new one grows out of
+                    // its own.
+                    .id(strip)
+                    .transition(CameraPanels.growth(from: TopBar.stripAnchor(strip, width: width)))
             }
         }
         .frame(maxWidth: .infinity, alignment: .top)
         // Clipping at the top bar's bottom edge makes the drawer appear from under the bar.
         .clipped()
         .animation(Theme.spring, value: isOpen)
+        .animation(CameraPanels.motion, value: strip)
+    }
+}
+
+/// Its size, not its frame, which the slide moves: a message that arrives while the panel or a strip is open goes
+/// under it.
+private struct PanelHeightReport: ViewModifier {
+    let furniture: TopFurniture
+
+    func body(content: Content) -> some View {
+        content
+            .onGeometryChange(for: CGFloat.self) { geometry in
+                geometry.size.height
+            } action: { height in
+                if furniture.panelHeight != height { furniture.panelHeight = height }
+            }
     }
 }
 
 private extension View {
-    /// A clear catcher while the quick settings are open: a tap or a swipe on it closes them, the same as a swipe
-    /// up on the panel, so any touch outside the panel puts it away and none moves the focus behind it.
+    /// A clear catcher while the quick settings or a strip is open: a tap or a swipe on it puts that away, the same
+    /// as a swipe on the panel, so any touch outside it does and none moves the focus behind it.
     @MainActor
-    func closesDrawer(_ model: CameraModel) -> some View {
+    func closesPanels(_ model: CameraModel) -> some View {
         contentShape(Rectangle())
             .onTapGesture {
-                withAnimation(Theme.spring) { model.isDrawerOpen = false }
+                CameraPanels.closeAll(model)
             }
             .gesture(
                 DragGesture(minimumDistance: 12)
                     .onEnded { _ in
-                        withAnimation(Theme.spring) { model.isDrawerOpen = false }
+                        CameraPanels.closeAll(model)
                     }
             )
             .accessibilityHidden(true)
@@ -978,13 +1019,13 @@ private struct ControlsZone: View {
         }
         .padding(.bottom, modeRowInBand ? 0 : 4)
         .frame(maxWidth: .infinity)
-        // The gaps between the controls let a touch through to the picture. With the quick settings open a tap there
-        // is meant to close them, as it does above the controls (DrawerLayer), and not to move the focus behind
-        // the panel. The controls in front keep their own touches.
+        // The gaps between the controls let a touch through to the picture. With the quick settings or a strip open
+        // a tap there is meant to put it away, as it does above the controls (DrawerLayer), and not to move the
+        // focus behind it. The controls in front keep their own touches.
         .background {
-            if model.isDrawerOpen {
+            if CameraPanels.coverTop(model) {
                 Color.clear
-                    .closesDrawer(model)
+                    .closesPanels(model)
             }
         }
         // VoiceOver's two-finger scrub closes an open dial from whichever control has the focus: the lens row's
@@ -1005,14 +1046,16 @@ private struct ControlsZone: View {
         .animation(Theme.spring, value: isStacking)
         // The stack with a dial on top reaches up into the open quick settings panel: on a phone without the band
         // with any dial, and on the others in a long exposure scene, where NIGHT's row stays under the dial, or with
-        // the white balance dial's row of presets. So the two take turns on every phone: opening one closes the
-        // other.
+        // the white balance dial's row of presets. So the dial, the panel and the top bar's strips take turns on
+        // every phone: opening one closes the others, and a tap outside has one thing to put away.
         .onChange(of: dial) { _, opened in
-            guard opened != nil, model.isDrawerOpen else { return }
-            withAnimation(Theme.spring) { model.isDrawerOpen = false }
+            guard opened != nil else { return }
+            CameraPanels.closeAll(model)
         }
         .onChange(of: model.isDrawerOpen) { _, isOpen in
-            guard isOpen, model.activeDial != nil else { return }
+            guard isOpen else { return }
+            CameraPanels.shared.close()
+            guard model.activeDial != nil else { return }
             withAnimation(Theme.spring) { model.activeDial = nil }
         }
     }
@@ -1144,7 +1187,8 @@ private struct CarouselSlot: View {
         // Hidden but still laid out, so the controls around it don't jump when recording starts.
         .opacity(isHidden ? 0 : (activity.isCountdown || sequenceRunning ? Theme.Dim.held : 1))
         .animation(Theme.snappy, value: activity.isCountdown || sequenceRunning)
-        // Photos still being saved keep the session as it is. Not dimmed for them, which would blink after each shot.
+        // Photos the camera is still taking keep the session as it is. Not dimmed for them, which would blink after each
+        // shot.
         .disabled(activity.isBusy || sequenceRunning || model.photosInFlight > 0)
         .accessibilityHidden(isHidden)
         // Fades with the thumbnail and the flip button beside it.
@@ -1216,7 +1260,7 @@ private struct ShutterRow: View {
                 Spacer(minLength: 0)
                 ShutterSideButton(symbol: "circle.grid.3x3.fill", isActive: model.isDrawerOpen,
                                   label: model.isDrawerOpen ? "Hide quick settings" : "Show quick settings") {
-                    withAnimation(Theme.spring) { model.isDrawerOpen.toggle() }
+                    CameraPanels.toggleQuickSettings(model)
                 }
                 .disabled(drawerHeld)
                 .opacity(drawerHeld ? Theme.Dim.held : 1)
@@ -1370,7 +1414,7 @@ private struct BottomRow: View {
                 Spacer(minLength: 0)
                 ShutterSideButton(symbol: "circle.grid.3x3.fill", isActive: model.isDrawerOpen,
                                   label: model.isDrawerOpen ? "Hide quick settings" : "Show quick settings", size: 44) {
-                    withAnimation(Theme.spring) { model.isDrawerOpen.toggle() }
+                    CameraPanels.toggleQuickSettings(model)
                 }
                 .disabled(drawerHeld)
                 .opacity(drawerHeld ? Theme.Dim.held : 1)
@@ -1404,6 +1448,7 @@ private struct ShutterSlot: View {
             isEnabled: model.canCapture || activity.isBusy || model.intervalometer != nil,
             // A press the model would ignore gets no click, so the shutter is never felt to fire without firing.
             acceptsPress: model.shutterAcceptsPress,
+            isHeld: model.shutterWaitsForCamera,
             clicksOnPress: !model.isMagnified,
             isDimmed: model.dimmer.isDimmed,
             action: { pressShutter(model) },
@@ -1463,7 +1508,7 @@ private struct FlipButton: View {
             }
         }
         .buttonStyle(GlassCircleButtonStyle(size: 48))
-        // A flip reconfigures the session, which waits for photos still being saved.
+        // A flip reconfigures the session, which waits for photos the camera is still taking.
         .disabled(!hasFront || activity.isBusy || model.photosInFlight > 0)
         .opacity(isHidden ? 0 : (hasFront ? 1 : Theme.Dim.off))
         .allowsHitTesting(!isHidden)

@@ -184,6 +184,20 @@ final class PhotoFactsStore {
         entries[AssetVersion(asset)]
     }
 
+    /// What the panel shows for the photo: its own entry once it is read, else the newest read entry of the same
+    /// photo. A favourite or an edit gives the photo a new version, and the readings on screen stay while its file is
+    /// read again instead of dropping to the placeholder. The new version takes over once its picture is read too, so
+    /// the histogram never empties on the way.
+    func shownEntry(for asset: PHAsset) -> Entry? {
+        let version = AssetVersion(asset)
+        let own = entries[version]
+        if let own, own.factsRead, own.pictureRead { return own }
+        for older in order.reversed() where older.id == version.id && older != version {
+            if let entry = entries[older], entry.factsRead { return entry }
+        }
+        return own
+    }
+
     /// Reads the file and the small picture together. Each part is read once per version; a cancelled read starts
     /// again the next time.
     func load(_ asset: PHAsset, manager: PHImageManager) async {

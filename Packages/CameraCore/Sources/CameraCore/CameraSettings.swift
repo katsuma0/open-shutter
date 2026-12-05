@@ -593,7 +593,7 @@ public struct DisplaySettings: Codable, Hashable, Sendable {
     public var dimDuringLongShots: Bool = false
     /// The steady sign over the picture in NIGHT and with a stacked MANUAL shutter: the words that say whether the
     /// phone is still enough, and the line beside them. NIGHT's top bar switches it, and so does Settings >
-    /// Viewfinder, so it can come back from any mode. On, as the sign has always shown.
+    /// Display, so it can come back from any mode. On, as the sign has always shown.
     public var showSteadySign: Bool = true
 
     public init() {}
@@ -625,7 +625,7 @@ public struct DisplaySettings: Codable, Hashable, Sendable {
 public struct NightSettings: Codable, Hashable, Sendable {
     /// nil = automatic duration from the light level.
     public var seconds: Double? = nil
-    /// A tripod unless the person says otherwise in Settings > Night.
+    /// A tripod unless the person says otherwise in Settings > Exposure.
     public var stability: NightStabilityChoice = .tripod
     public var alignFrames: Bool = true
     public var maxISO: Double = 3200

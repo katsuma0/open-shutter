@@ -50,6 +50,9 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
     @ObservationIgnored private var fetchAgain = false
     /// Raised when access is lost, so a fetch still running then is thrown away.
     @ObservationIgnored private var fetchGeneration = 0
+    /// The editor holds an edit, or a save of one is running. A widget or a control that opens the camera closes the
+    /// gallery, which would lose that edit, so it leaves the gallery up then.
+    @ObservationIgnored var editorHoldsEdit = false
     /// What the applied fetch asked for, so a photo saved after it isn't mistaken for a deleted one.
     @ObservationIgnored private var fetchedIDs: Set<String> = []
     /// Deleted in the gallery during this run. They stay in the list, so a photo restored from Recently Deleted
@@ -324,7 +327,10 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
         let manager = imageManager
         latestTask = Task { [weak self] in
             for await update in AssetRequests.thumbnail(for: newest, pixelSide: side, manager: manager) {
-                guard case .value(let image, _) = update, let self else { continue }
+                guard case .value(let image, let isFinal) = update, let self else { continue }
+                // The quick soft frame stands in only while the thumbnail shows another photo or none. A favourite or
+                // an edit asks again, and the sharp picture stays until the new one is as sharp.
+                guard isFinal || self.latestThumbnailID != newest.localIdentifier else { continue }
                 self.latestThumbnail = image
                 self.latestThumbnailID = newest.localIdentifier
             }

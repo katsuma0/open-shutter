@@ -6,7 +6,7 @@ import Foundation
 
 // MARK: - Appearance
 
-/// Light or dark for Settings and the lists it leads to. The camera stays dark either way.
+/// Light or dark for the gallery and the timer. The camera and Settings stay dark either way.
 public enum AppearanceScheme: String, Codable, Sendable, CaseIterable, Identifiable {
     case system, light, dark
 
@@ -236,7 +236,7 @@ public enum TopBarItem: String, Codable, Sendable, CaseIterable, Identifiable {
         case .whiteBalance: return "White balance"
         case .stabilization: return "Stabilization"
         case .sound: return "Sound"
-        // Settings > Viewfinder names it so too.
+        // Settings > Display names it so too.
         case .steadySign: return "Steady sign"
         }
     }

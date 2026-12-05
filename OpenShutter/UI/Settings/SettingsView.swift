@@ -1,61 +1,60 @@
 import SwiftUI
 import CameraCore
 
-/// The settings sheet. Every control reads `model.settings` and writes through `model.updateSettings`, which saves
+/// The settings sheet, built like a camera's menu: tabs across the top (Shoot, Focus, Exposure, Display, Video,
+/// Setup), swiped or tapped between, each a grid of tiles under small caps headers. A tile shows its setting's value;
+/// a tap switches one that is on or off, or grows a picker out of the tile for one with choices, so a value is
+/// changed where it is read, with nothing pushed. What is too long for a picker (Camera Control's list, the name and
+/// copyright, the tools) opens a page. Every control reads `model.settings` and writes through the model, which saves
 /// the change and re-applies it to the camera.
 ///
-/// The Advanced settings switch decides how much the sheet lists; the camera is the same either way. On is the full
-/// list: every setting, as a menu of pages by subject. On those pages, rows the current camera can't use stay visible
-/// but disabled, and their section footer says why, so nobody hunts for a switch that silently does nothing. Off is
-/// the short list: the few settings most people change, all on the first page. The Camera section and the custom
-/// setups lead both lists, and the look, the controls, the tools and About close both.
+/// Settings is always dark, like the camera it sets; Gallery look is for the gallery and the timer. The tabs sort
+/// every setting, so nothing is hidden: the stored Advanced settings flag (`interface.advancedSettings`) is kept,
+/// but no longer read here.
 ///
-/// The search above the form finds any setting by name, with Advanced settings on or off, and opens its page, so
-/// nobody has to know which page a switch lives on.
+/// The search above the tabs finds any setting by name, or by what it does, with the words in any order. Its results
+/// fade in over the tabs, which wait under them as they were; a pick goes to the setting's tile, lit for a moment,
+/// with its picker open where it has one. The Search key takes the first result.
 struct SettingsView: View {
     @Bindable var model: CameraModel
 
     @Environment(\.dismiss) private var dismiss
     /// Made on first appearance: a default value would build a new location manager on every parent update.
     @State private var locationAccess: LocationPermissionWatcher? = nil
+    @State private var menu = SettingsMenuState()
     @State private var path: [SettingsPage] = []
     @State private var query = ""
+    /// The last query with something in it, which the results show. It outlives a pick or a cleared field, so the
+    /// results keep their rows while they fade out rather than flashing empty.
+    @State private var shownQuery = ""
     @State private var isSearching = false
-    /// A first-page row a search result asked for, scrolled to once the form is back.
-    @State private var pendingAnchor: SettingsAnchor?
 
     var body: some View {
+        let searching = !query.isEmpty
         NavigationStack(path: $path) {
-            ScrollViewReader { proxy in
-                Group {
-                    if query.isEmpty {
-                        Form {
-                            AdvancedSettingsSection(model: model)
-                            CameraSection(model: model)
-                            CustomSetupsSection(model: model)
-                            SettingsListSections(model: model, locationAccess: locationAccess)
-                            LookSection(model: model)
-                            ControlsSection(model: model)
-                            PhotoToolsSection(model: model)
-                            AboutSection(model: model)
-                        }
-                        .formStyle(.grouped)
-                        .onAppear {
-                            // Back from a search that asked for a row of this page.
-                            guard let anchor = pendingAnchor else { return }
-                            pendingAnchor = nil
-                            proxy.scrollTo(anchor, anchor: .top)
-                        }
-                    } else {
-                        SettingsSearchResults(query: query, model: model, reveal: reveal)
+            ZStack {
+                // Kept under the results rather than built again after them, so a search ends on the same tab, at
+                // the same place, with the same picker open. Out of reach of touches and VoiceOver meanwhile.
+                SettingsMenu(model: model, menu: menu, locationAccess: locationAccess)
+                    .accessibilityHidden(searching)
+                    .allowsHitTesting(!searching)
+                // The first letter fades the results in over the tabs; a pick or a cleared field fades them away,
+                // with the tile's tab already in place under them.
+                ZStack {
+                    if searching {
+                        SettingsSearchResults(query: shownQuery, model: model) { reveal($0) }
+                            .transition(.opacity)
                     }
                 }
+                .animation(Theme.Motion.fade, value: searching)
             }
-            .searchable(text: $query, isPresented: $isSearching, placement: .navigationBarDrawer(displayMode: .automatic),
-                        prompt: "Search")
+            .background(Theme.background.ignoresSafeArea())
+            .searchable(text: searchText, isPresented: $isSearching,
+                        placement: .navigationBarDrawer(displayMode: .always), prompt: "Search")
+            .onSubmit(of: .search) { revealTopHit() }
             .autocorrectionDisabled()
             .navigationDestination(for: SettingsPage.self) { page in
-                SettingsDestination(page: page, model: model, locationAccess: locationAccess)
+                SettingsDestination(page: page, model: model)
             }
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
@@ -65,170 +64,109 @@ struct SettingsView: View {
                 }
             }
         }
-        // On the stack rather than the form, so the pages pushed from it get them too: every number in mono digits,
-        // and the switches in the accent the sheet tints with, as the camera marks what is on.
+        .environment(menu)
+        // On the stack rather than the menu, so the pages pushed from it get them too: every number in mono digits,
+        // and controls in the accent, as the camera marks what is on.
         .monospacedDigit()
-        .sheetAppearance()
+        .tint(Theme.accent)
+        // The camera's own dark, whatever the phone's look: the accent takes its camera shade, and text on an
+        // accent fill is black.
+        .preferredColorScheme(.dark)
         .onAppear {
             if locationAccess == nil {
                 locationAccess = LocationPermissionWatcher()
             }
+            // The camera's Custom… lands on the Aspect ratio tile, ready to type the long side. Taken here rather
+            // than as the menu is made, since a copy of this view made and thrown away would use it up. In place
+            // before the sheet is up, so there is no slide to show and no tick to feel.
+            if let item = SettingsMenuState.takeNextReveal() {
+                menu.reveal(item, opening: true, focusesField: true, ticks: false)
+            }
         }
     }
 
-    /// A result on the first page: the search closes and the form comes back where that row is.
-    private func reveal(_ anchor: SettingsAnchor) {
-        pendingAnchor = anchor
+    /// The search field's text. Whatever it last held with something in it is what the results show.
+    private var searchText: Binding<String> {
+        Binding(get: { query }, set: { typed in
+            query = typed
+            if !typed.isEmpty { shownQuery = typed }
+        })
+    }
+
+    /// A result with a tile: the search closes on the tile's tab, which scrolls to the tile and lights it, with its
+    /// picker open where it has one, so the value in use is lit and the next is one tap away. Custom ratio goes on to
+    /// the long side's field, ready to type.
+    private func reveal(_ entry: SettingsSearchEntry) {
+        guard case .tile(let item) = entry.target else { return }
+        menu.reveal(item, opening: item.hasPicker, focusesField: entry.focusesField)
         query = ""
         isSearching = false
     }
-}
 
-// MARK: - Advanced settings
-
-/// The switch for how much this page lists. It leads the form, because it decides what the rest of it shows. The
-/// camera is the same either way.
-private struct AdvancedSettingsSection: View {
-    let model: CameraModel
-
-    var body: some View {
-        Section {
-            Toggle("Advanced settings", isOn: Binding(
-                get: { model.showsAdvancedSettings },
-                // The short list and the menu trade places in one motion rather than a jump.
-                set: { isOn in withAnimation(Theme.Motion.rows) { model.setAdvancedSettings(isOn) } }
-            ))
-        } footer: {
-            Text("Shows every setting.")
+    /// The Search key takes the first result, as a tap on it would: its tile, or its page pushed over the search.
+    private func revealTopHit() {
+        guard let top = SettingsSearchEntry.hits(for: query, on: model).first else { return }
+        switch top.target {
+        case .tile: reveal(top)
+        case .page(let page): path.append(page)
         }
     }
 }
 
-/// The short list, or the menu that leads to the full one. Reading the switch here keeps it out of the form's own
-/// body, which would otherwise re-run with every setting.
-private struct SettingsListSections: View {
+/// The tabs across the top and their pages under them. A swipe slides to the next page with the tab's light under
+/// the finger. A tap on the next tab slides there; one further along comes straight up, and only the light slides. A
+/// tap on the lit tab takes its page back to the top. With Reduce Motion the page and the light change in place.
+private struct SettingsMenu: View {
     let model: CameraModel
+    let menu: SettingsMenuState
     let locationAccess: LocationPermissionWatcher?
 
     var body: some View {
-        if model.showsAdvancedSettings {
-            AdvancedMenuSection(model: model)
-        } else {
-            // What most people change. Each section has its page in the full list, where the rest of its subject is.
-            BasicPhotosSection(model: model, locationAccess: locationAccess)
-            BatterySaverSection(model: model, header: "Night")
-            BasicVideoSection(model: model)
+        VStack(spacing: 0) {
+            SettingsTabBar { select($0) }
+            TabView(selection: Binding(get: { menu.tab }, set: { menu.tab = $0 })) {
+                ShootTab(model: model, locationAccess: locationAccess)
+                    .tag(SettingsTab.shoot)
+                FocusTab(model: model)
+                    .tag(SettingsTab.focus)
+                ExposureTab(model: model)
+                    .tag(SettingsTab.exposure)
+                DisplayTab(model: model)
+                    .tag(SettingsTab.display)
+                VideoTab(model: model)
+                    .tag(SettingsTab.video)
+                SetupTab(model: model)
+                    .tag(SettingsTab.setup)
+            }
+            .tabViewStyle(.page(indexDisplayMode: .never))
+            // What the pages measure their place against.
+            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { frame in
+                menu.pagerMoved(to: frame)
+            }
         }
-    }
-}
-
-// MARK: - Full list
-
-/// The full list as a menu of pages, one per subject. Where one choice sums a page up, it trails the row, so the
-/// format, the night plan and the video size read without opening anything.
-private struct AdvancedMenuSection: View {
-    let model: CameraModel
-
-    var body: some View {
-        let settings = model.settings
-        Section {
-            NavigationLink(value: SettingsPage.photos) {
-                SettingsRowLabel("Photos", symbol: "photo", value: Self.photoSummary(settings.capture))
-            }
-            NavigationLink(value: SettingsPage.exposure) {
-                SettingsRowLabel("Exposure", symbol: "plusminus.circle")
-            }
-            NavigationLink(value: SettingsPage.focus) {
-                SettingsRowLabel("Focus", symbol: "scope")
-            }
-            NavigationLink(value: SettingsPage.viewfinder) {
-                SettingsRowLabel("Viewfinder", symbol: "viewfinder")
-            }
-            NavigationLink(value: SettingsPage.night) {
-                SettingsRowLabel("Night", symbol: "moon.stars", value: settings.night.stability.title)
-            }
-            NavigationLink(value: SettingsPage.video) {
-                SettingsRowLabel("Video", symbol: "video", value: VideoSettingsView.summary(settings.video))
-            }
-        } header: {
-            Text("Advanced")
-                .settingsHeader()
+        // Once the tab changes, a light the pages haven't brought there slides over, as it did before they reported:
+        // a tap's slide, and the safety net for a pager whose pages report nothing or stop short.
+        .onChange(of: menu.tab) { _, tab in
+            withAnimation(Theme.Motion.tab) { menu.lightLanded(on: tab) }
         }
     }
 
-    /// "HEIF", or "HEIF + RAW" while a RAW file goes with it, since RAW changes what every shot costs.
-    private static func photoSummary(_ capture: CaptureOptions) -> String {
-        let choice = PhotoFormatChoice(capture)
-        guard capture.rawFormat != .none, choice != .rawOnly else { return choice.title }
-        return "\(choice.title) + RAW"
-    }
-}
-
-// MARK: - About
-
-private struct AboutSection: View {
-    let model: CameraModel
-
-    @State private var isConfirmingReset = false
-
-    var body: some View {
-        Section {
-            LabeledContent("Version", value: Self.version)
-                .id(SettingsAnchor.about)
-            if model.isSimulated {
-                LabeledContent("Camera", value: "Simulated")
-            }
-            // Every iPhone that runs the app takes the night shot and the long exposures; manual shutter speeds need
-            // the iPhone 18 Pro (CameraModel.allowsManualShutter), which the footer names only where it matters.
-            LabeledContent("This iPhone", value: model.allowsManualShutter ? "Every feature" : "No manual shutter")
-            Button("Reset all settings", role: .destructive) {
-                isConfirmingReset = true
-            }
-            .confirmationDialog("Reset all settings?", isPresented: $isConfirmingReset, titleVisibility: .visible) {
-                Button("Reset", role: .destructive, action: resetAll)
-                Button("Cancel", role: .cancel) {}
-            } message: {
-                Text("Photos, custom setups and accessibility options are kept.")
-            }
-        } header: {
-            Text("About")
-                .settingsHeader()
-        } footer: {
-            if !model.allowsManualShutter {
-                Text("Manual shutter needs an iPhone 18 Pro.")
-            }
+    /// A tap on a tab. Each ticks once, as it is made, rather than as a page passes halfway.
+    private func select(_ tab: SettingsTab) {
+        switch abs(tab.rawValue - menu.tab.rawValue) {
+        case 0:
+            menu.requestTop()
+        case 1:
+            // The next tab slides over, as a swipe would.
+            menu.tickForTap()
+            withAnimation(Theme.Motion.tab) { menu.tab = tab }
+        default:
+            // Further along, the page comes straight up rather than sweeping past every page between, and only the
+            // light slides, from the onChange above.
+            menu.tickForTap()
+            var instant = Transaction(animation: nil)
+            instant.disablesAnimations = true
+            withTransaction(instant) { menu.tab = tab }
         }
-    }
-
-    private static let version: String = {
-        let info = Bundle.main.infoDictionary
-        let short = info?["CFBundleShortVersionString"] as? String ?? "1.0"
-        guard let build = info?["CFBundleVersion"] as? String, !build.isEmpty else { return short }
-        return "\(short) (\(build))"
-    }()
-
-    private func resetAll() {
-        let formats = model.capabilities.formats
-        model.updateSettings { settings in
-            // The look and the button mapping start over with the rest. The Advanced settings switch stays where it
-            // is, because updateSettings keeps the interface options: a reset that turned it off would swap the
-            // page under the dialog for the short list.
-            var fresh = CameraSettings.default
-            // Accessibility options are what someone needs to use the app at all, so a reset never takes them away.
-            fresh.accessibility = settings.accessibility
-            // The setups are the person's own work, kept to come back to: a reset of the camera leaves them.
-            fresh.setups = settings.setups
-            // Mode, lens and zoom say where the camera is, not how it is set up; resetting them would make the
-            // preview jump to another lens behind the sheet.
-            fresh.mode = settings.mode
-            fresh.lensID = settings.lensID
-            fresh.zoom = settings.zoom
-            // The default 4K 30 isn't on every lens, and the saved values should say what VIDEO really records.
-            fresh.video = VideoFormatChoices.fitted(fresh.video, formats: formats)
-            settings = fresh
-        }
-        // An open dial would keep editing a value that just went back to auto, or a tint that no longer applies.
-        model.activeDial = nil
-        Haptics.success()
     }
 }

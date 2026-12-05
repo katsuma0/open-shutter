@@ -5,12 +5,19 @@ import PhotosUI
 import CameraCore
 
 /// The app's photos and videos, three to a row as in Photos: the oldest at the top and the newest at the bottom,
-/// where it opens, under the thumb. It follows the appearance setting; the viewer it opens stays black.
+/// where it opens, under the thumb. While it scrolls, the month of the row at the top goes up to the title. It
+/// follows the appearance setting; the viewer it opens stays black.
 struct GalleryGrid: View {
     let library: CaptureLibrary
     let zoomSpace: Namespace.ID
-    /// The asset to keep in view, so the zoom back from the viewer lands on its cell.
+    /// The asset to keep in view, so the zoom back from the viewer lands on its cell. Only read here: the grid moves
+    /// the least it can to show that cell, and never writes a position back.
     @Binding var scrollID: String?
+    /// The first day of the month of the row at the top of the screen, for the title while the grid scrolls; nil
+    /// hides it.
+    @Binding var month: Date?
+    /// Counts taps on the title. Each one takes the grid back to the newest photo, where it opens.
+    let newestTaps: Int
     /// While on, a tap ticks a cell instead of opening it.
     let isSelecting: Bool
     @Binding var selection: Set<String>
@@ -25,10 +32,15 @@ struct GalleryGrid: View {
     @State private var isIntroducing = !AppearanceStore.shared.reduceMotion
     /// Flipped a frame after the photos arrive, once the grid knows its size and so which rows are on screen.
     @State private var hasStartedIntro = false
+    /// The grid moves under a finger, glides on after one, or glides back to the newest photo. The month shows
+    /// meanwhile, and a moment after.
+    @State private var isScrolling = false
     @Environment(\.displayScale) private var displayScale
 
     private static let spacing: CGFloat = 2
     private static let columnCount = 3
+    /// How long the month stays up once the grid has stopped.
+    private static let monthLinger = Duration.seconds(1)
 
     var body: some View {
         let assets = library.assets
@@ -37,53 +49,93 @@ struct GalleryGrid: View {
         let pixelSide = (cellPoints * displayScale).rounded(.up)
         // The rows the grid opens on, counted from the bottom, where the newest photos are.
         let introRows = cellPoints > 0 ? Int((height / (cellPoints + Self.spacing)).rounded(.up)) + 1 : 0
-        ScrollView {
-            VStack(spacing: 0) {
-                if library.access == .limited {
-                    LimitedAccessBanner(missingCount: library.missingCount, onChange: onChangeShared)
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 10)
-                }
-                if let assets {
-                    let identifiers = assets.identifiers
-                    LazyVGrid(columns: columns, spacing: Self.spacing) {
-                        ForEach(Array(identifiers.enumerated()), id: \.element) { index, id in
-                            GridCell(library: library, asset: assets.asset(id: id), id: id, pixelSide: pixelSide,
-                                     zoomSpace: zoomSpace, isSelecting: isSelecting,
-                                     isSelected: isSelecting && selection.contains(id),
-                                     isRevealed: !isIntroducing || hasStartedIntro,
-                                     revealDelay: introDelay(index: index, count: identifiers.count, rows: introRows)) {
-                                onOpen(id)
-                            } onToggle: {
-                                toggle(id)
-                            } onAction: { action, asset in
-                                onAction(action, asset)
+        // A row and the gap under it, which turns how far the grid has scrolled into the row at the top.
+        let rowPitch = cellPoints > 0 ? cellPoints + Self.spacing : 0
+        let count = assets.map { PhotoFacts.libraryCount(photos: $0.photoCount, videos: $0.videoCount) } ?? ""
+        let total = assets.map { Double($0.photoCount + $0.videoCount) } ?? 0
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
+                    if let assets {
+                        let identifiers = assets.identifiers
+                        LazyVGrid(columns: columns, spacing: Self.spacing) {
+                            ForEach(identifiers, id: \.self) { id in
+                                GridCell(library: library, asset: assets.asset(id: id), id: id, pixelSide: pixelSide,
+                                         zoomSpace: zoomSpace, isSelecting: isSelecting,
+                                         isSelected: isSelecting && selection.contains(id),
+                                         isRevealed: !isIntroducing || hasStartedIntro,
+                                         revealDelay: introDelay(for: id, in: assets, rows: introRows)) {
+                                    onOpen(id)
+                                } onToggle: {
+                                    toggle(id)
+                                } onAction: { action, asset in
+                                    onAction(action, asset)
+                                }
+                                // A deleted photo shrinks away and its neighbours close the gap, instead of the grid
+                                // jumping a cell.
+                                .transition(.scale(scale: 0.85).combined(with: .opacity))
                             }
-                            // A deleted photo shrinks away and its neighbours close the gap, instead of the grid
-                            // jumping a cell.
-                            .transition(.scale(scale: 0.85).combined(with: .opacity))
                         }
+                        .animation(Theme.Motion.fade, value: identifiers.count)
                     }
-                    .animation(Theme.Motion.fade, value: identifiers.count)
-                    .scrollTargetLayout()
-                    let count = PhotoFacts.libraryCount(photos: assets.photoCount, videos: assets.videoCount)
                     if !count.isEmpty {
                         Text(count)
                             .font(.caption.weight(.medium).monospacedDigit())
                             .tracking(GridStyle.tracking)
                             .textCase(.uppercase)
                             .foregroundStyle(.secondary)
+                            // Rolls down to the new count after a delete and up as photos arrive, as the viewer's
+                            // count does.
+                            .contentTransition(.numericText(value: total))
+                            .animation(Theme.Motion.roll, value: count)
                             .frame(maxWidth: .infinity)
                             .padding(.vertical, 22)
                     }
+                    // Under the newest row, beside the count, where the grid opens, rather than over the oldest
+                    // photo. The grid starts the content, so its rows start at zero.
+                    if library.access == .limited {
+                        LimitedAccessBanner(missingCount: library.missingCount, onChange: onChangeShared)
+                            .padding(.horizontal, 16)
+                            .padding(.top, count.isEmpty ? 10 : 0)
+                            .padding(.bottom, 16)
+                    }
+                    // The end of the content: where the grid opens, and where a tap on the title takes it back to.
+                    Color.clear
+                        .frame(height: 0)
+                        .id(GridEnd.newest)
+                }
+            }
+            // Opened at the bottom, and kept there as the grid grows or turns. Not the one-argument form: it would
+            // also pin a short grid of a few photos to the bottom of the screen.
+            .defaultScrollAnchor(.bottom, for: .initialOffset)
+            .defaultScrollAnchor(.bottom, for: .sizeChanges)
+            // Runs only when another row reaches the top, not at every point of a scroll.
+            .onScrollGeometryChange(for: Int.self) { geometry in
+                Self.topRow(of: geometry, pitch: rowPitch)
+            } action: { _, row in
+                topRowChanged(row)
+            }
+            .onScrollPhaseChange { _, phase, context in
+                phaseChanged(phase, geometry: context.geometry, pitch: rowPitch)
+            }
+            .task(id: isScrolling) {
+                guard !isScrolling else { return }
+                try? await Task.sleep(for: Self.monthLinger)
+                guard !Task.isCancelled, month != nil else { return }
+                month = nil
+            }
+            .onChange(of: scrollID) { _, id in
+                // The least move that shows the cell, and none while it is on screen, so the grid stays where it was
+                // left rather than centring each photo the viewer shows.
+                guard let id else { return }
+                proxy.scrollTo(id, anchor: nil)
+            }
+            .onChange(of: newestTaps) {
+                withAnimation(Theme.Motion.fade) {
+                    proxy.scrollTo(GridEnd.newest, anchor: .bottom)
                 }
             }
         }
-        // Opened at the bottom, and kept there as the grid grows or turns. Not the one-argument form: it would also
-        // pin a short grid of a few photos to the bottom of the screen.
-        .defaultScrollAnchor(.bottom, for: .initialOffset)
-        .defaultScrollAnchor(.bottom, for: .sizeChanges)
-        .scrollPosition(id: $scrollID, anchor: .center)
         .onGeometryChange(for: CGSize.self) { proxy in
             proxy.size
         } action: { size in
@@ -97,6 +149,11 @@ struct GalleryGrid: View {
             hasStartedIntro = true
             try? await Task.sleep(for: .milliseconds(600))
             isIntroducing = false
+        }
+        .onDisappear {
+            // A month left up under a photo or the access page would be stale by the time the grid is back.
+            isScrolling = false
+            month = nil
         }
         .overlay {
             if let assets {
@@ -113,17 +170,19 @@ struct GalleryGrid: View {
         .background(Color(uiColor: .systemBackground))
     }
 
-    /// How long the cell at `index` waits before fading in: nil once the intro is over and for cells above the
-    /// first screen, a beat per row up from the bottom for the rest.
-    private func introDelay(index: Int, count: Int, rows: Int) -> Double? {
-        guard isIntroducing, rows > 0 else { return nil }
-        let rowFromBottom = (count - 1 - index) / Self.columnCount
+    /// How long the cell for `id` waits before fading in: nil once the intro is over and for cells above the first
+    /// screen, a beat per row up from the bottom for the rest. Its place is looked up only while the intro runs, so
+    /// a tap in Select mode costs no walk over the whole list.
+    private func introDelay(for id: String, in assets: AssetList, rows: Int) -> Double? {
+        guard isIntroducing, rows > 0, let index = assets.index(of: id) else { return nil }
+        let rowFromBottom = (assets.count - 1 - index) / Self.columnCount
         guard rowFromBottom < rows else { return nil }
         return Double(rowFromBottom) * 0.035
     }
 
     private func toggle(_ id: String) {
-        withAnimation(Theme.snappy) {
+        // The tick fills and the wash fades in at the speed of a press, which follows Reduce Motion.
+        withAnimation(Theme.Motion.press) {
             if selection.contains(id) {
                 selection.remove(id)
             } else {
@@ -131,6 +190,50 @@ struct GalleryGrid: View {
             }
         }
     }
+
+    // MARK: - The month while it scrolls
+
+    /// The row under the top bar: how far the grid has scrolled past its top, in rows. The grid starts the content,
+    /// so its first row is row 0. Rows the grid doesn't have yet are left to monthStart to clamp.
+    nonisolated private static func topRow(of geometry: ScrollGeometry, pitch: CGFloat) -> Int {
+        let offset = geometry.contentOffset.y + geometry.contentInsets.top
+        guard pitch > 0, offset.isFinite, offset > 0 else { return 0 }
+        return Int(offset / pitch)
+    }
+
+    /// The month comes up as soon as the grid starts to move, if it is long enough to scroll at all, and goes a
+    /// moment after it stops (the task keyed on isScrolling).
+    private func phaseChanged(_ phase: ScrollPhase, geometry: ScrollGeometry, pitch: CGFloat) {
+        // A finger that rests on the grid without moving it (tracking) is no scroll, so a tap on a cell, to open it
+        // or tick it, never flashes the month.
+        let scrolling = phase.isScrolling && phase != .tracking
+        if isScrolling != scrolling { isScrolling = scrolling }
+        guard scrolling else { return }
+        let insets = geometry.contentInsets
+        let scrolls = geometry.contentSize.height + insets.top + insets.bottom > geometry.containerSize.height
+        let shown = scrolls ? monthStart(ofRow: Self.topRow(of: geometry, pitch: pitch)) : nil
+        if month != shown { month = shown }
+    }
+
+    /// While the month is up, it follows the row at the top of the screen.
+    private func topRowChanged(_ row: Int) {
+        guard month != nil, let shown = monthStart(ofRow: row), month != shown else { return }
+        month = shown
+    }
+
+    /// The first day of the month of the photo that starts `row`: one value a month, which the title names and rolls
+    /// by, down to an older month and up to a newer one.
+    private func monthStart(ofRow row: Int) -> Date? {
+        guard let assets = library.assets, !assets.isEmpty else { return nil }
+        let index = min(max(row, 0) * Self.columnCount, assets.count - 1)
+        return assets[index].creationDate.flatMap { Calendar.current.dateInterval(of: .month, for: $0)?.start }
+    }
+}
+
+/// The end of the grid's content, under the count and the note: where the grid opens, and where a tap on the title
+/// takes it back to. A type of its own, so it can never match an asset's identifier.
+private enum GridEnd: Hashable {
+    case newest
 }
 
 /// One square of the grid: the picture, filled and cropped, with what Photos marks on it.
@@ -213,7 +316,7 @@ private struct GridCell: View {
         .buttonStyle(GridCellButtonStyle())
         .opacity(isRevealed ? 1 : 0)
         .animation(revealDelay.flatMap { Theme.Motion.reveal(delay: $0) }, value: isRevealed)
-        .modifier(CellMenu(asset: isSelecting ? nil : asset, manager: library.imageManager, onAction: onAction))
+        .modifier(CellMenu(asset: asset, isSelecting: isSelecting, manager: library.imageManager, onAction: onAction))
         .matchedTransitionSource(id: id, in: zoomSpace)
         .accessibilityLabel(asset.map {
             GalleryText.spokenDescription(of: $0, detail: GalleryText.detailTitle(entry?.kind))
@@ -227,7 +330,9 @@ private struct GridCell: View {
     private func load() async {
         guard let asset, pixelSide > 0 else { return }
         for await update in AssetRequests.thumbnail(for: asset, pixelSide: pixelSide, manager: library.imageManager) {
-            if case .value(let picture, _) = update {
+            // The quick soft frame stands in only while the cell is empty: a favourite asks again, and the sharp
+            // picture stays until the new one is as sharp.
+            if case .value(let picture, let isFinal) = update, isFinal || image == nil {
                 image = picture
             }
         }
@@ -241,11 +346,12 @@ private enum GridStyle {
     static let tracking: CGFloat = 1.2
 }
 
-/// The small mark at a cell's top corner: how the app took it, from the row it stored, or Live from the asset
-/// PhotoKit already fetched. One mark a cell, the rarest first, so a corner never fills up.
+/// The small mark at a cell's top corner: how the app took it, or that the editor made it as a copy, from the row it
+/// stored; else Live from the asset PhotoKit already fetched. One mark a cell, the rarest first, so a corner never
+/// fills up.
 private struct CellTag: View {
     private enum Mark {
-        case symbol(String)
+        case symbol(String, weight: Font.Weight)
         case text(String)
     }
 
@@ -255,10 +361,13 @@ private struct CellTag: View {
 
     init?(kind: CapturedAssetKind?, asset: PHAsset?) {
         switch kind {
-        case .stack: mark = .symbol("moon")
+        case .stack: mark = .symbol("moon", weight: .semibold)
         case .raw: mark = .text("RAW")
-        case .bracket: mark = .symbol("square.stack.3d.up")
-        case .photo, .edit, .video, nil:
+        case .bracket: mark = .symbol("square.stack.3d.up", weight: .semibold)
+        // Thin, as the viewer draws Edit, so a copy isn't taken for the original beside it. A Live Photo's copy is
+        // a still, so it never needs LIVE.
+        case .edit: mark = .symbol("slider.horizontal.3", weight: .light)
+        case .photo, .video, nil:
             guard asset?.playbackStyle == .livePhoto else { return nil }
             mark = .text("LIVE")
         }
@@ -267,9 +376,9 @@ private struct CellTag: View {
     var body: some View {
         Group {
             switch mark {
-            case .symbol(let name):
+            case .symbol(let name, let weight):
                 Image(systemName: name)
-                    .font(.system(size: min(symbolSize, 13), weight: .semibold))
+                    .font(.system(size: min(symbolSize, 13), weight: weight))
             case .text(let text):
                 Text(text)
                     .font(.system(size: min(textSize, 12), weight: .bold))
@@ -340,15 +449,17 @@ enum GridAction {
 }
 
 /// Touch and hold on a cell: a larger look at it, playing if it is a Live Photo, with Share, Favorite and Delete.
-/// Off in Select mode, where a hold would fight the ticks.
+/// Empty in Select mode, where a hold would fight the ticks. It stays on the cell even then: taking it off would
+/// swap every cell for a copy without it, and the grid would flicker each time Select starts or ends.
 private struct CellMenu: ViewModifier {
     let asset: PHAsset?
+    let isSelecting: Bool
     let manager: PHImageManager
     let onAction: (GridAction, PHAsset) -> Void
 
     func body(content: Content) -> some View {
-        if let asset {
-            content.contextMenu {
+        content.contextMenu {
+            if let asset, !isSelecting {
                 Button {
                     onAction(.share, asset)
                 } label: {
@@ -370,11 +481,11 @@ private struct CellMenu: ViewModifier {
                         Label("Delete", systemImage: "trash")
                     }
                 }
-            } preview: {
+            }
+        } preview: {
+            if let asset, !isSelecting {
                 CellPreview(asset: asset, manager: manager)
             }
-        } else {
-            content
         }
     }
 }

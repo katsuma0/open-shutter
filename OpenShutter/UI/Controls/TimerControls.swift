@@ -51,6 +51,10 @@ struct TimerControls: View {
         .sheetAppearance()
         // Swiping the sheet away would drop the draft without a word; Cancel says it out loud.
         .interactiveDismissDisabled(hasChanges)
+        // A widget or a control asked for the camera. A draft stays, as the gallery's editor does.
+        .onChange(of: model.frontRequests) { _, _ in
+            if !hasChanges { dismiss() }
+        }
     }
 
     // MARK: Sections
