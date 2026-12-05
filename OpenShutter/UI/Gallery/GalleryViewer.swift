@@ -4,9 +4,9 @@ import Photos
 import CameraCore
 
 /// The full-screen viewer: one asset a page, swiped sideways, always on black, as photos are judged in Photos. A tap
-/// shows or hides the bars. After a few still seconds they step aside on their own, and zooming in clears them at
-/// once, so the photo gets the whole screen; zooming back out, or lowering the info panel, brings them back. With
-/// Reduce Motion there is no swipe down to the grid, so they stay up until a tap. The back button and a swipe down
+/// shows or hides the bars. After a few still seconds they step aside on their own, and zooming in clears them at once,
+/// so the photo gets the whole screen; zooming back out, or lowering the info panel, brings them back. With Reduce
+/// Motion there is no swipe down to the grid, so they don't step aside on their own. The back button and a swipe down
 /// lead to the grid. Info, or a swipe up on a photo, raises the info panel under it. After Save as copy the viewer
 /// moves to the copy, and a short note says it was saved.
 struct GalleryViewer: View {
