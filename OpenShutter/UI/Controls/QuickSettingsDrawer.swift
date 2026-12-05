@@ -255,6 +255,9 @@ struct QuickSettingsDrawer: View {
             let isDefault = shown == CameraSettings.default.capture.resolution.shownAs
             var face = QuickTileContent(label: "SIZE", spokenLabel: "Resolution", value: shown.title,
                                         tone: isDefault ? .plain : .set)
+            // VoiceOver can't see that the tap takes the other size, so it hears which, as on Settings' Resolution
+            // tile. The stack and lens notes below take its place where they apply.
+            face.hint = PhotoResolution.offered.first(where: { $0 != shown }).map { "Switches to \($0.title)." }
             if !QuickActions.resolutionApplies(model), QuickActions.isStacked(model) {
                 face.isEnabled = false
                 face.note = "12 MP in stacks"
