@@ -181,18 +181,28 @@ private struct CaptureTiles: View {
                                      autoWhiteBalance: Bool) -> [String?] {
         var notes: [String?] = []
         let rawOff = capture.rawFormat == RawFormat.none
-        let depthOn = capture.depth && photo.depth && rawOff && !capture.processedFormat.isLossless
-        // Depth maps come at the sensor's own 4:3, and the photo pipeline embeds them only there.
+        // Not tied to RAW: the Depth tile stays lit while on under RAW, so what RAW does to depth is said here.
+        let depthOn = capture.depth && photo.depth && !capture.processedFormat.isLossless
+        // Depth maps come at the sensor's own 4:3, and the photo pipeline embeds them only there. A zoomed shot that
+        // leaves Bayer RAW out still takes depth, so this holds under RAW too.
         if depthOn, !capture.aspect.matches(.fourThree) {
             notes.append("Depth is saved only with 4:3 photos.")
+        }
+        // The photo pipeline embeds no depth in a shot that takes a RAW file, nor in the HEIF or JPEG beside it.
+        if depthOn, !rawOff {
+            notes.append("Depth isn't saved with RAW.")
         }
         guard capture.constantColor, photo.constantColor else { return notes }
         // The photo pipeline skips it without a flash, with RAW, and with locked white balance (Apple's advice).
         if capture.flash == .off || !rawOff || !autoWhiteBalance {
             notes.append("Constant color needs the flash, auto white balance and RAW off.")
-        } else if capture.bracket.kind != .exposure {
-            // Where it applies, the photo pipeline takes the shot without a Live Photo movie or a depth map, and the
-            // tiles for both still read On. An exposure bracket drops all three, so it isn't blamed on this.
+        } else if capture.bracket.kind == .exposure || capture.bracket.kind == .whiteBalance {
+            // An exposure bracket is one burst, which takes no flash, and a white balance bracket locks the white
+            // balance before each frame, so neither takes it.
+            notes.append("\(capture.bracket.kind.title) brackets skip constant color.")
+        } else {
+            // Single shots and focus bracket frames take it, and the photo pipeline then leaves out the Live Photo
+            // movie and the depth map while the tiles for both still read On.
             let skipped = [capture.livePhoto && photo.livePhoto && capture.allowsLivePhoto ? "Live Photo" : nil,
                            depthOn && capture.aspect.matches(.fourThree) ? "Depth" : nil].compactMap { $0 }
             if !skipped.isEmpty {
