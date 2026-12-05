@@ -83,8 +83,10 @@ private struct SetupSlotTile: View {
                         ViewThatFits(in: .horizontal) {
                             HStack(spacing: 8) {
                                 useButton
-                                replaceButton
-                                clearButton
+                                // Save here and Clear keep the width their questions need and Use takes the rest, so
+                                // a question never shrinks as it asks, as it would in an equal third of the row.
+                                replaceButton.fixedSize(horizontal: true, vertical: false)
+                                clearButton.fixedSize(horizontal: true, vertical: false)
                             }
                             VStack(spacing: 8) {
                                 useButton
@@ -157,6 +159,8 @@ private struct SetupSlotTile: View {
 
     /// Takes the setup and goes back to the camera, whose toast names it or says why it has to wait.
     private func use() {
+        // A name typed without Done goes in first, so the toast names the setup by it.
+        commitName()
         model.recallSetup(slot: slot)
         model.isSettingsPresented = false
     }
@@ -227,8 +231,8 @@ private struct SetupSlotTile: View {
         }
     }
 
-    /// The typed name, saved on Done, when the field lets go and when it goes. Spaces at either end are dropped, and
-    /// an empty name leaves the slot called by its code.
+    /// The typed name, saved on Done, on Use, when the field lets go and when it goes. Spaces at either end are
+    /// dropped, and an empty name leaves the slot called by its code.
     private func commitName() {
         guard let typed = nameDraft else { return }
         nameDraft = nil
