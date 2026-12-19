@@ -193,7 +193,9 @@ private struct VideoFormatChip: View {
             } label: {
                 Text(video.resolution.title)
                     .foregroundStyle(open == .videoResolution ? Theme.accent : Theme.primaryText)
-                    .padding(.leading, 12)
+                    // 6 rather than the rate's 12: with Larger labels on a 375-pt phone, "1080p" needs all but 6 pt
+                    // of this half to stay whole.
+                    .padding(.leading, 6)
                     .padding(.trailing, 5)
                     .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
                     .contentShape(Rectangle())
@@ -224,8 +226,8 @@ private struct VideoFormatChip: View {
         }
         // Medium, like the other text in the bar: the bare glyphs beside it are drawn in thin lines.
         .font(Theme.chipFont.weight(.medium))
-        // Its two slots hold "1080p · 29.97" on the narrowest phone; with Larger labels the text shrinks to fit them
-        // rather than reach its neighbours.
+        // Its two slots hold "1080p · 30" with Larger labels on a 375-pt phone; the text shrinks to fit them rather
+        // than reach its neighbours.
         .lineLimit(1)
         .minimumScaleFactor(0.7)
         // Bare like the glyphs beside it, with their shadow to read over a bright picture.
