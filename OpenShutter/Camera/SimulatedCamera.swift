@@ -38,6 +38,8 @@ final class SimulatedCamera: CameraBackend {
 
     private var lens = SimulatedLens.wide
     private var isRunning = false
+    /// All lenses: the lens and zoom the camera goes back to, while the pretend combined camera runs.
+    private var allLensesHome: LensPreset?
     private var lensSwitching = false
     /// Front camera photos and stacks saved as the preview shows them. From `start`, then from every DeviceOptions.
     private var mirrorFrontPhotos = true
@@ -219,6 +221,15 @@ final class SimulatedCamera: CameraBackend {
         guard let target = SimulatedLens.catalog.first(where: { $0.info.id == preset.lensID }) else { return }
         // A lens button shows the whole frame, as on the real camera.
         endMagnifier()
+        if allLensesHome != nil, !target.info.isFront,
+           let member = SimulatedLens.allLenses.first(where: { $0.preset.lensID == target.info.id }) {
+            // All lenses keeps every lens taking its photo: the preview only moves to this lens's framing.
+            allLensesHome = preset
+            activeLensID = target.info.id
+            setZoomFactor(member.framingZoom, rampRate: SimulatedSpec.zoomRampRate)
+            publishCapabilities()
+            return
+        }
         if target.info.id != lens.info.id {
             // A real lens switch reconfigures the session; the preview holds its last frame for that moment.
             lensSwitching = true
@@ -230,6 +241,43 @@ final class SimulatedCamera: CameraBackend {
         zoomTarget = SimulatedSpec.clampedZoom(preset.zoomFactor)
         zoomFactor = zoomTarget
         publishCapabilities()
+    }
+
+    func setAllLenses(_ on: Bool, lens home: LensPreset) async -> Bool {
+        let back = SimulatedLens.catalog.first { $0.info.id == home.lensID && !$0.info.isFront }
+        if on, let back, videoSettings == nil, stackJob == nil, recorder == nil {
+            if allLensesHome == nil {
+                endMagnifier()
+                // The real camera reconfigures its session for this, so the preview holds its last frame meanwhile.
+                lensSwitching = true
+                try? await Task.sleep(nanoseconds: SimulatedSpec.lensSwitchNanoseconds)
+                lensSwitching = false
+                switchLens(to: .combined)
+                zoomRamps = false
+                zoomTarget = SimulatedSpec.clampedZoom(AllLensesLens.main(of: SimulatedLens.allLenses)?.framingZoom ?? 1)
+                zoomFactor = zoomTarget
+            }
+            allLensesHome = home
+            activeLensID = back.info.id
+        } else if !on, allLensesHome != nil {
+            endMagnifier()
+            lensSwitching = true
+            try? await Task.sleep(nanoseconds: SimulatedSpec.lensSwitchNanoseconds)
+            lensSwitching = false
+            leaveAllLenses(to: back == nil ? nil : home)
+        }
+        publishCapabilities()
+        return (allLensesHome != nil) == on
+    }
+
+    /// From the pretend combined camera back to `preset`'s lens, or else the one All lenses goes back to, at once.
+    private func leaveAllLenses(to preset: LensPreset? = nil) {
+        guard let home = preset ?? allLensesHome,
+              let target = SimulatedLens.catalog.first(where: { $0.info.id == home.lensID }) else { return }
+        switchLens(to: target)
+        zoomRamps = false
+        zoomTarget = SimulatedSpec.clampedZoom(home.zoomFactor)
+        zoomFactor = zoomTarget
     }
 
     func setFocusMagnification(_ power: Double) {
@@ -282,6 +330,8 @@ final class SimulatedCamera: CameraBackend {
     private func switchLens(to target: SimulatedLens) {
         lens = target
         activeLensID = target.info.id
+        // All lenses lasts exactly as long as the combined camera runs.
+        if target.info.id != SimulatedLens.combined.info.id { allLensesHome = nil }
         // A new device meters from its own center until someone taps.
         meteringPoint = nil
         exposure = exposureRanges.clamp(ExposureValues(seconds: exposure.seconds, iso: exposure.iso, aperture: target.info.aperture))
@@ -377,7 +427,9 @@ final class SimulatedCamera: CameraBackend {
         var drawing = true
         defer { if drawing { photosInFlight -= 1 } }
 
-        let exposures = photoExposures(for: request)
+        // All lenses: one picture from every lens at once, as the real combined camera delivers them.
+        let allLenses = request.allLenses && allLensesHome != nil
+        let exposures = allLenses ? [current(photoExposures(for: request))] : photoExposures(for: request)
         let flashFired = flashFires(request.flash)
         let light = flashFired ? 1 : torchLight
         let mirrored = lens.info.isFront && mirrorFrontPhotos
@@ -402,24 +454,49 @@ final class SimulatedCamera: CameraBackend {
         if !lens.hasFlash {
             described.context.flash = .off
         }
-        let job = SimulatedPhotoJob(
-            shots: shots,
-            exposures: exposures,
-            offsets: request.bracket.kind == .exposure ? request.bracket.exposureOffsets() : [],
-            format: request.processedFormat.saved,
-            quality: request.quality,
-            aspect: request.aspect,
-            shot: recordedShot(described, exposure: current(exposures), date: date),
-            flash: flashTag(request.flash, fired: flashFired),
-            focalLength: lens.info.equivalentFocalLength * zoomFactor,
-            date: date
-        )
+        var jobs: [SimulatedPhotoJob] = []
+        if allLenses {
+            // Each lens's picture at its own framing, the main camera's last so it is the newest result, as on the
+            // real camera. They share the press's identifier and each names its own lens.
+            let group = UUID()
+            let members = SimulatedLens.combinedMembers.filter { $0.info.kind != .wide }
+                + SimulatedLens.combinedMembers.filter { $0.info.kind == .wide }
+            let values = exposures[0]
+            for member in members {
+                var lensShot = described
+                lensShot.context.displayZoom = member.info.relativeZoom
+                lensShot.context.lensSet = LensSetPosition(group: group, zoom: member.info.relativeZoom)
+                let picture = shot(at: started + values.seconds, exposure: values, mirrored: false, foregroundLight: light,
+                                   framingZoom: member.info.relativeZoom)
+                jobs.append(SimulatedPhotoJob(
+                    shots: [picture], exposures: [values], offsets: [],
+                    format: request.processedFormat.saved, quality: request.quality, aspect: request.aspect,
+                    shot: recordedShot(lensShot, exposure: values, date: date, on: member),
+                    flash: flashTag(request.flash, fired: flashFired),
+                    focalLength: member.info.equivalentFocalLength, date: date
+                ))
+            }
+        } else {
+            jobs.append(SimulatedPhotoJob(
+                shots: shots,
+                exposures: exposures,
+                offsets: request.bracket.kind == .exposure ? request.bracket.exposureOffsets() : [],
+                format: request.processedFormat.saved,
+                quality: request.quality,
+                aspect: request.aspect,
+                shot: recordedShot(described, exposure: current(exposures), date: date),
+                flash: flashTag(request.flash, fired: flashFired),
+                focalLength: lens.info.equivalentFocalLength * zoomFactor,
+                date: date
+            ))
+        }
         delegate?.cameraBackendWillCapture(self)
         let scene = photoScene
         let queue = captureQueue
-        let photos = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[SimulatedPhoto], Error>) in
+        let renderJobs = jobs
+        let rendered = try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<[[SimulatedPhoto]], Error>) in
             queue.async {
-                continuation.resume(with: Result { try job.render(with: scene) })
+                continuation.resume(with: Result { try renderJobs.map { try $0.render(with: scene) } })
             }
         }
         // The shutter stays open as long as the exposure says, so a 1 s photo takes a second here too.
@@ -430,39 +507,49 @@ final class SimulatedCamera: CameraBackend {
         }
         drawing = false
         photosInFlight -= 1
-        // A bracket's thumbnail ends on its last frame, as on the real camera.
-        if let last = photos.last, let thumbnail = last.thumbnail {
-            progress(.preview(PhotoPreview(image: thumbnail, summary: last.summary, date: job.date)))
+        // A bracket's thumbnail ends on its last frame, as on the real camera, and All lenses on the main camera's.
+        if let last = rendered.last?.last, let thumbnail = last.thumbnail {
+            progress(.preview(PhotoPreview(image: thumbnail, summary: last.summary, date: date)))
         }
         progress(.captured)
-        // The Simulator can't write DNG, so a RAW request saves the rendering in its place, tagged like the real thing.
-        let kind: CaptureResult.Kind = photos.count > 1 ? .bracket : ((request.rawFormat == .none || bayerDropped) ? .photo : .raw)
         var results: [CaptureResult] = []
-        for photo in photos {
-            var identifier: String?
-            var saved = false
-            do {
-                identifier = try await PhotoLibrary.savePhoto(primary: photo.encoded.data, primaryType: photo.encoded.typeIdentifier,
-                                                              raw: nil, livePhotoMovie: nil, location: job.shot.assetLocation,
-                                                              creationDate: job.date, isCapture: true)
-                saved = true
-            } catch {
-                // The result still goes back, marked unsaved, and the model tells the person why.
+        for (job, photos) in zip(jobs, rendered) {
+            // The Simulator can't write DNG, so a RAW request saves the rendering in its place, tagged like the real
+            // thing. All lenses takes no RAW.
+            let kind: CaptureResult.Kind = photos.count > 1
+                ? .bracket
+                : ((request.rawFormat == .none || bayerDropped || allLenses) ? .photo : .raw)
+            let lensSet = job.shot.record.context.lensSet
+            for photo in photos {
+                var identifier: String?
+                var saved = false
+                do {
+                    identifier = try await PhotoLibrary.savePhoto(primary: photo.encoded.data,
+                                                                  primaryType: photo.encoded.typeIdentifier, raw: nil,
+                                                                  livePhotoMovie: nil, location: job.shot.assetLocation,
+                                                                  creationDate: job.date, isCapture: true)
+                    saved = true
+                } catch {
+                    // The result still goes back, marked unsaved, and the model tells the person why.
+                }
+                results.append(CaptureResult(kind: kind, assetIdentifier: identifier, thumbnail: photo.thumbnail,
+                                             summary: photo.summary, date: job.date, savedToLibrary: saved,
+                                             lensSet: lensSet?.group.uuidString, lens: lensSet?.label))
             }
-            results.append(CaptureResult(kind: kind, assetIdentifier: identifier, thumbnail: photo.thumbnail,
-                                         summary: photo.summary, date: job.date, savedToLibrary: saved))
         }
         return results
     }
 
     /// The simulated camera's files say what made them: never an Apple camera, since it runs on real phones too and
     /// saves into the real library.
+    /// member: All lenses: the lens that took this picture, at its own zoom 1, rather than the one running.
     private func recordedShot(_ described: (context: ShotContext, knownFields: Set<ShotXMP.Field>?),
-                              exposure: ExposureValues, date: Date) -> RecordedShot {
+                              exposure: ExposureValues, date: Date, on member: SimulatedLens? = nil) -> RecordedShot {
+        let taker = member ?? lens
         let record = ShotRecord(source: .rendered, context: described.context,
                                 device: DeviceIdentityResolver.shared.simulatedIdentity,
-                                lens: LensRecord(lens.info, zoomFactor: zoomFactor, hasFlash: lens.hasFlash,
-                                                 make: DeviceIdentity.appName),
+                                lens: LensRecord(taker.info, zoomFactor: member == nil ? zoomFactor : 1,
+                                                 hasFlash: taker.hasFlash, make: DeviceIdentity.appName),
                                 exposure: exposure, date: date)
         return RecordedShot(record: record, knownFields: described.knownFields)
     }
@@ -524,6 +611,8 @@ final class SimulatedCamera: CameraBackend {
         // Cancelled before anything was exposed: there is nothing to keep.
         guard !Task.isCancelled else { throw CameraError.cancelled }
         endMagnifier()
+        // A stack runs on the physical lens, as on the real camera.
+        leaveAllLenses()
         var plan = request.plan
         let frameExposure = exposureRanges.clamp(ExposureValues(
             seconds: plan.frameSeconds, iso: plan.iso,
@@ -603,6 +692,8 @@ final class SimulatedCamera: CameraBackend {
     // MARK: - Video
 
     func configureForVideo(_ settings: VideoSettings) async {
+        // As on the real camera, VIDEO records on the physical lens.
+        leaveAllLenses()
         videoSettings = settings
         publishCapabilities()
     }
@@ -689,6 +780,21 @@ final class SimulatedCamera: CameraBackend {
         }
         recordingFinish = nil
         return try await task.value
+    }
+
+    /// The Mac's real free space. The simulated movie is small preview frames in H.264 whatever the settings ask for,
+    /// so its size would say nothing about theirs, and the time left stays on their nominal rate.
+    func readStorage() async -> StorageStatus {
+        let free = await Task.detached(priority: .utility) {
+            StorageStatus.freeBytes(at: FileManager.default.temporaryDirectory)
+        }.value
+        let seconds = recorder != nil ? max(CACurrentMediaTime() - recordingStart, 0) : 0
+        // As the real movie output does at minFreeDiskSpaceLimit: the movie ends by itself and is saved whole.
+        if recorder != nil, let free, free < RecordingBudget.reserveBytes {
+            beginFinishingRecording()
+            delegate?.cameraBackendRecordingDidStop(self, storageFull: true)
+        }
+        return StorageStatus(freeBytes: free, recordedSeconds: seconds)
     }
 
     /// Stops feeding frames, then closes and saves the movie. nil when nothing is recording.
@@ -821,7 +927,9 @@ final class SimulatedCamera: CameraBackend {
     }
 
     /// The shot for a frame ending at `time` with the simulated device as it is now.
-    private func shot(at time: CFTimeInterval, exposure values: ExposureValues, mirrored: Bool, foregroundLight: Double) -> SceneShot {
+    /// framingZoom: All lenses draws each lens's picture at that lens's own framing, not the preview's.
+    private func shot(at time: CFTimeInterval, exposure values: ExposureValues, mirrored: Bool, foregroundLight: Double,
+                      framingZoom: Double? = nil) -> SceneShot {
         SceneShot(
             time: time - clockOrigin,
             shutterSeconds: values.seconds,
@@ -830,7 +938,7 @@ final class SimulatedCamera: CameraBackend {
             kelvin: 1e6 / mired,
             tint: tint,
             blur: defocusBlur(aperture: values.aperture),
-            framing: SceneFraming(zoom: lens.info.relativeZoom * renderedZoom, mirrored: mirrored),
+            framing: SceneFraming(zoom: framingZoom ?? lens.info.relativeZoom * renderedZoom, mirrored: mirrored),
             foregroundLight: foregroundLight,
             meteringPoint: meteringPoint,
             meteringRect: meteringRect,
@@ -1097,7 +1205,11 @@ final class SimulatedCamera: CameraBackend {
     // MARK: - Publishing
 
     private func publishCapabilities(force: Bool = false) {
-        let capabilities = lens.capabilities(maxAutoSeconds: exposureRequest.maxAutoSeconds, video: videoSettings)
+        var capabilities = lens.capabilities(maxAutoSeconds: exposureRequest.maxAutoSeconds, video: videoSettings)
+        capabilities.allLenses = SimulatedLens.allLenses
+        if allLensesHome != nil {
+            capabilities.restrictToAllLenses()
+        }
         guard force || capabilities != publishedCapabilities else { return }
         publishedCapabilities = capabilities
         delegate?.cameraBackend(self, didUpdateCapabilities: capabilities)
@@ -1238,6 +1350,30 @@ private struct SimulatedLens {
 
     /// Back cameras by focal length, then the front camera.
     static let catalog: [SimulatedLens] = [ultraWide, wide, telephoto, front]
+
+    /// All lenses: a pretend combined camera of the three back lenses. At zoom 1 it frames like the ultra wide, and it
+    /// runs on auto like Apple's.
+    static let combined = SimulatedLens(
+        info: LensInfo(id: "simulated.back.combined", kind: .ultraWide, name: "Back Triple Camera",
+                       equivalentFocalLength: 13, relativeZoom: 0.5, aperture: 2.2),
+        isoRange: 50...6400, apertureRange: 2.2...2.2, apertureStops: [], minimumFocusDistance: 20,
+        photoDimensions: [twelve, fortyEight], hasFlash: true, supportsBayerRAW: false, supportsDepth: false,
+        correctsDistortion: true, defocusScale: 0.45
+    )
+
+    /// The lenses the combined camera takes a photo with, widest first.
+    static let combinedMembers: [SimulatedLens] = [ultraWide, wide, telephoto]
+
+    /// The combined camera's lenses as capabilities list them, with the zoom at which it hands over to each, as
+    /// Apple's reports it: the main camera at 2, the telephoto at 8.
+    static let allLenses: [AllLensesLens] = {
+        let framing = LensMath.combinedFramingZooms(switchOver: [2, 8],
+                                                    relativeZooms: combinedMembers.map(\.info.relativeZoom))
+        return zip(combinedMembers, framing).map { member, zoom in
+            AllLensesLens(preset: LensPreset(lensID: member.info.id, zoomFactor: 1, displayZoom: member.info.relativeZoom),
+                          framingZoom: zoom)
+        }
+    }()
 
     /// One button per back lens at 1x, the main camera's 2x crop, and the front camera; ascending, the back camera
     /// first when two show the same zoom.

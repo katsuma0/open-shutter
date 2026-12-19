@@ -10,6 +10,8 @@ final class InterfaceLevelTests: XCTestCase {
         "capture.processedFormat", "capture.flash", "capture.aspect", "capture.livePhoto", "capture.silentShutter",
         "capture.mirrorFront", "capture.saveLocation", "capture.schedule",
         "capture.prioritizeSpeed", "capture.artist", "capture.copyright",
+        // Came after the simple interface, so neither direction touches it, as with the three above.
+        "capture.allLenses",
         // The simple interface showed the steady sign too.
         "display.grid", "display.showLevel", "display.dimDuringLongShots", "display.showSteadySign",
         "night.seconds", "night.biasEV",
@@ -66,6 +68,7 @@ final class InterfaceLevelTests: XCTestCase {
         s.capture.prioritizeSpeed = true
         s.capture.artist = "Sam Rivera"
         s.capture.copyright = "Copyright 2026 Sam Rivera"
+        s.capture.allLenses = true
         s.exposure.aeMaxShutter = 1.0 / 60
         s.exposure.faceDriven = .off
         s.exposure.lowLightBoost = true
@@ -563,6 +566,7 @@ final class InterfaceLevelTests: XCTestCase {
         current.capture.prioritizeSpeed = true
         current.capture.artist = "Kim"
         current.capture.copyright = "Kim, all rights reserved"
+        current.capture.allLenses = true
         current.display.dimDuringLongShots = true
         current.video.allowAudioPlayback = true
         current.controls.volumeUpAction = .brighter

@@ -174,6 +174,30 @@ final class LensMathTests: XCTestCase {
         XCTAssertFalse(LensMath.zoomLabel(.greatestFiniteMagnitude, selected: true).isEmpty)
     }
 
+    // MARK: - All lenses framing
+
+    func testCombinedFramingComesFromTheSwitchOverFactors() {
+        // A triple camera with a 5x telephoto: the main lens takes over at 2, the telephoto at 10.
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [2, 10], relativeZooms: [0.5, 1, 5]), [1, 2, 10])
+        // A dual wide camera, and a dual camera whose widest lens is the main one.
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [2], relativeZooms: [0.5, 1]), [1, 2])
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [2], relativeZooms: [1, 2]), [1, 2])
+    }
+
+    func testCombinedFramingFallsBackToTheLensesOwnZoom() {
+        let lenses = [0.5, 1, 3.0]
+        // Missing, too few, too many, below 1, not rising, or not a number: the focal lengths frame instead.
+        for factors in [[], [2], [2, 6, 8], [0.5, 6], [6, 2], [2, .nan], [2, .infinity]] as [[Double]] {
+            XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: factors, relativeZooms: lenses), [1, 2, 6],
+                           "\(factors)")
+        }
+        // A lens of unknown zoom frames as the widest.
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [], relativeZooms: [0.5, .nan, 0]), [1, 1, 1])
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [], relativeZooms: [0, 1]), [1, 1])
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [], relativeZooms: [1]), [1])
+        XCTAssertEqual(LensMath.combinedFramingZooms(switchOver: [2], relativeZooms: []), [])
+    }
+
     func testFocalLengthLabel() {
         XCTAssertEqual(LensMath.focalLengthLabel(24), "24 mm")
         XCTAssertEqual(LensMath.focalLengthLabel(23.6), "24 mm")

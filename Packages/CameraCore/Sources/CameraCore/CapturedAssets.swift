@@ -24,15 +24,23 @@ public struct CapturedAsset: Codable, Hashable, Sendable, Identifiable {
     public var kind: CapturedAssetKind
     /// "1/250 · ISO 100 · ƒ/1.8", empty when unknown.
     public var summary: String
+    /// All lenses: one identifier per press, the same on every lens's photo of it, so the gallery can find the rest
+    /// of the set. nil for any other photo. Rows saved before All lenses have none, and the file leaves it out.
+    public var lensSet: String?
+    /// All lenses: the lens that took this photo, as its button names it ("4×"). nil for any other photo.
+    public var lens: String?
 
-    public init(id: String, date: Date, kind: CapturedAssetKind, summary: String = "") {
+    public init(id: String, date: Date, kind: CapturedAssetKind, summary: String = "", lensSet: String? = nil,
+                lens: String? = nil) {
         self.id = id
         self.date = date
         self.kind = kind
         self.summary = summary
+        self.lensSet = lensSet
+        self.lens = lens
     }
 
-    enum CodingKeys: String, CodingKey { case id, date, kind, summary }
+    enum CodingKeys: String, CodingKey { case id, date, kind, summary, lensSet, lens }
 
     // Without an identifier a row can't find its asset, so it fails and the list skips it. Anything else that is
     // missing falls back: an unreadable date sorts the row last, where the cap drops it first.
@@ -42,10 +50,15 @@ public struct CapturedAsset: Codable, Hashable, Sendable, Identifiable {
         guard !id.isEmpty else {
             throw DecodingError.dataCorruptedError(forKey: .id, in: c, debugDescription: "Empty asset identifier")
         }
+        // An empty set or lens says nothing, so it reads as none.
+        let lensSet: String? = c.value(.lensSet, default: nil)
+        let lens: String? = c.value(.lens, default: nil)
         self.init(id: id,
                   date: c.value(.date, default: .distantPast),
                   kind: c.value(.kind, default: .photo),
-                  summary: c.value(.summary, default: ""))
+                  summary: c.value(.summary, default: ""),
+                  lensSet: lensSet?.isEmpty == false ? lensSet : nil,
+                  lens: lens?.isEmpty == false ? lens : nil)
     }
 }
 
@@ -97,6 +110,17 @@ public struct CapturedAssetList: Codable, Hashable, Sendable {
     /// stays the same.
     public var assetsByID: [String: CapturedAsset] {
         Dictionary(assets.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+    }
+
+    /// The identifiers of each All lenses press by its set, in list order, so Keep can find the other lenses' photos
+    /// of the one kept. Built on every call, so keep the result while the list stays the same.
+    public var lensSets: [String: [String]] {
+        var sets: [String: [String]] = [:]
+        for asset in assets {
+            guard let set = asset.lensSet else { continue }
+            sets[set, default: []].append(asset.id)
+        }
+        return sets
     }
 
     enum CodingKeys: String, CodingKey { case assets }

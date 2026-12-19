@@ -469,6 +469,9 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
     public var artist: String = ""
     /// A copyright line for every file (EXIF Copyright, XMP dc:rights). Empty writes nothing.
     public var copyright: String = ""
+    /// All lenses: in PHOTO on the back camera, one press takes a photo on every back lens at once, each saved on its
+    /// own, so the person keeps the one they like. Off by default, as one photo a press is what a camera does.
+    public var allLenses: Bool = false
 
     public init() {}
 
@@ -486,7 +489,7 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey {
         case processedFormat, rawFormat, quality, resolution, processing, flash, aspect, livePhoto, silentShutter, depth
         case constantColor, lensCorrection, mirrorFront, saveLocation, schedule, bracket
-        case prioritizeSpeed, artist, copyright, highQuality
+        case prioritizeSpeed, artist, copyright, highQuality, allLenses
     }
 
     public init(from decoder: Decoder) throws {
@@ -512,6 +515,7 @@ public struct CaptureOptions: Codable, Hashable, Sendable {
         prioritizeSpeed = c.value(.prioritizeSpeed, default: d.prioritizeSpeed)
         artist = c.value(.artist, default: d.artist)
         copyright = c.value(.copyright, default: d.copyright)
+        allLenses = c.value(.allLenses, default: d.allLenses)
         if !isValid { processedFormat = .heif }
     }
 }

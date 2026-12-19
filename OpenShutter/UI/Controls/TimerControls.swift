@@ -66,6 +66,10 @@ struct TimerControls: View {
                     delayPresetButton(preset)
                 }
             }
+            // Five capsules share one row, so past this size "10s" and "30s" no longer fit and both read "1…".
+            // The Delay stepper under them keeps the full text size, and each capsule shows its value large on a
+            // long press.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             Stepper(
                 label: { LabeledContent("Delay", value: TimerText.delay(schedule.delay)) },
                 onIncrement: schedule.delay < TimerOptions.delayRange.upperBound ? {
@@ -121,29 +125,36 @@ struct TimerControls: View {
         let steps = TimerOptions.steps(for: bracket.kind)
         let countIndex = TimerOptions.nearestIndex(of: Double(bracket.count), in: counts.map(Double.init))
         let stepIndex = TimerOptions.nearestIndex(of: bracket.step, in: steps)
+        // All lenses takes one photo with each lens on a press and no bracket, so the plan rests where it is until
+        // All lenses is off. The timer and the intervalometer still work.
+        let rests = model.allLensesActive
         return Section {
-            Picker("Bracket", selection: Binding(get: { bracket.kind }, set: selectKind)) {
-                ForEach(kinds) { kind in
-                    Text(kind.title).tag(kind)
+            Group {
+                Picker("Bracket", selection: Binding(get: { bracket.kind }, set: selectKind)) {
+                    ForEach(kinds) { kind in
+                        Text(kind.title).tag(kind)
+                    }
+                }
+                if bracket.kind != .off, counts.indices.contains(countIndex), steps.indices.contains(stepIndex) {
+                    Stepper(
+                        label: { LabeledContent("Frames", value: "\(counts[countIndex])") },
+                        onIncrement: countIndex + 1 < counts.count ? { setCount(counts[countIndex + 1]) } : nil,
+                        onDecrement: countIndex > 0 ? { setCount(counts[countIndex - 1]) } : nil
+                    )
+                    Stepper(
+                        label: { LabeledContent("Step", value: TimerText.step(steps[stepIndex], kind: bracket.kind)) },
+                        onIncrement: stepIndex + 1 < steps.count ? { setStep(steps[stepIndex + 1]) } : nil,
+                        onDecrement: stepIndex > 0 ? { setStep(steps[stepIndex - 1]) } : nil
+                    )
+                    LabeledContent("Plan", value: bracket.summary)
                 }
             }
-            if bracket.kind != .off, counts.indices.contains(countIndex), steps.indices.contains(stepIndex) {
-                Stepper(
-                    label: { LabeledContent("Frames", value: "\(counts[countIndex])") },
-                    onIncrement: countIndex + 1 < counts.count ? { setCount(counts[countIndex + 1]) } : nil,
-                    onDecrement: countIndex > 0 ? { setCount(counts[countIndex - 1]) } : nil
-                )
-                Stepper(
-                    label: { LabeledContent("Step", value: TimerText.step(steps[stepIndex], kind: bracket.kind)) },
-                    onIncrement: stepIndex + 1 < steps.count ? { setStep(steps[stepIndex + 1]) } : nil,
-                    onDecrement: stepIndex > 0 ? { setStep(steps[stepIndex - 1]) } : nil
-                )
-                LabeledContent("Plan", value: bracket.summary)
-            }
+            .disabled(rests)
         } header: {
             Text("Bracket")
         } footer: {
-            Text(TimerText.bracketFooter(bracket.kind, maxCount: capabilities.maxBracketCount))
+            Text(rests ? TileReason.offWithAllLenses + "."
+                : TimerText.bracketFooter(bracket.kind, maxCount: capabilities.maxBracketCount))
         }
     }
 
@@ -159,6 +170,8 @@ struct TimerControls: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(selected ? Theme.onAccent : Color.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 32)
@@ -168,6 +181,7 @@ struct TimerControls: View {
         }
         // Several buttons in one Form row: borderless keeps each tap on its own button.
         .buttonStyle(.borderless)
+        .accessibilityShowsLargeContentViewer()
         .accessibilityLabel(Text(preset <= 0 ? "Timer off" : title + " timer"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
@@ -192,9 +206,12 @@ struct TimerControls: View {
     private func apply() {
         let newSchedule = schedule
         let newBracket = bracket
+        // While All lenses runs the bracket can't be changed, and the plan on show is fitted to its combined camera,
+        // so the saved one is kept for when All lenses is off.
+        let keepsBracket = model.allLensesActive
         model.updateSettings { settings in
             settings.capture.schedule = newSchedule
-            settings.capture.bracket = newBracket
+            if !keepsBracket { settings.capture.bracket = newBracket }
         }
         Haptics.tap()
         dismiss()

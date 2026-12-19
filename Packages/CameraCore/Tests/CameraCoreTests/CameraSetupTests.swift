@@ -50,6 +50,7 @@ final class CameraSetupTests: XCTestCase {
         s.capture.prioritizeSpeed = true
         s.capture.artist = "Sam Rivera"
         s.capture.copyright = "Copyright 2026 Sam Rivera"
+        s.capture.allLenses = true
         s.exposure.aeMaxShutter = 1.0 / 30
         s.exposure.meteringArea = .spot
         s.focusOptions.range = .far

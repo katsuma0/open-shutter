@@ -293,9 +293,9 @@ final class ViewfinderInteraction {
         alternatePresetID = id
     }
 
-    /// Double tap: 1x and the lens used before it.
+    /// Double tap: 1x and the lens used before it. All lenses frames with its lens buttons alone.
     func toggleZoom(model: CameraModel) {
-        guard canAdjust(model), !model.activity.isBusy else { return }
+        guard canAdjust(model), !model.activity.isBusy, !model.allLensesActive else { return }
         let lenses = Self.lensTable(model)
         let back = model.lensPresets.filter { Self.isBack($0, lenses) }
         guard let oneX = back.first(where: { Self.isOneX($0, lenses) }),
@@ -327,7 +327,8 @@ final class ViewfinderInteraction {
 
     func pinchChanged(scale: CGFloat, model: CameraModel) {
         let factor = Double(scale)
-        guard factor.isFinite, factor > 0, canAdjust(model) else { return }
+        // All lenses frames with its lens buttons alone, so a pinch neither zooms nor bumps into a limit.
+        guard factor.isFinite, factor > 0, canAdjust(model), !model.allLensesActive else { return }
         let range = Self.displayZoomRange(model)
         let wanted = pinchBase * factor
         let target = min(max(wanted, range.lowerBound), range.upperBound)

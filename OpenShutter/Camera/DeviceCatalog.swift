@@ -3,19 +3,55 @@ import AVFoundation
 import CoreMedia
 import CameraCore
 
-/// The physical cameras the app drives one at a time. Virtual multi-lens devices are left out on purpose:
+/// The physical cameras the app drives one at a time. Virtual multi-lens devices are left out of them on purpose:
 /// Apple documents that they reject custom exposure, custom lens positions and custom white balance gains,
-/// which are the whole point of this app. Switching lenses swaps the session input instead.
+/// which are the whole point of this app. Switching lenses swaps the session input instead. The one exception is
+/// All lenses, which runs on auto anyway and needs Apple's combined camera to take a photo with every lens at once.
 struct DeviceCatalog {
     struct Camera {
         let device: AVCaptureDevice
         let lens: LensInfo
     }
 
+    /// All lenses: Apple's combined back camera, and its lenses as the catalog knows them.
+    struct Combined {
+        struct Member {
+            /// The physical lens, from `cameras`.
+            let lens: LensInfo
+            /// AVCaptureDevice.DeviceType's raw value, which each of this lens's photos names as its source.
+            let deviceType: String
+            /// The combined camera's zoom at which the preview shows what this lens takes.
+            let framingZoom: Double
+        }
+
+        let camera: Camera
+        /// Widest first, in the combined camera's own order.
+        let members: [Member]
+
+        /// The main camera, 1x: the framing All lenses opens on, and the photo the thumbnail shows.
+        var main: Member {
+            members.first { $0.lens.kind == .wide } ?? members[0]
+        }
+
+        /// The lenses as capabilities list them.
+        var choices: [AllLensesLens] {
+            members.map { member in
+                AllLensesLens(preset: LensPreset(lensID: member.lens.id, zoomFactor: 1, displayZoom: member.lens.relativeZoom),
+                              framingZoom: member.framingZoom)
+            }
+        }
+
+        func member(lensID: String) -> Member? {
+            members.first { $0.lens.id == lensID }
+        }
+    }
+
     /// Back cameras ordered by focal length, then the front camera.
     let cameras: [Camera]
     /// Lens picker buttons, ascending display zoom.
     let presets: [LensPreset]
+    /// nil on phones with a single back lens, which never offer All lenses.
+    var combined: Combined? = nil
 
     var lenses: [LensInfo] { cameras.map(\.lens) }
 
@@ -39,13 +75,16 @@ struct DeviceCatalog {
             position: .back
         ).devices
         let frontCandidates = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .builtInTrueDepthCamera],
+            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTrueDepthCamera],
             mediaType: .video,
             position: .front
         ).devices
-        // The plain front camera takes custom exposure; TrueDepth is only the fallback on hardware without one.
-        // Picked by type, because the order of a discovery session's devices isn't documented.
-        let front = frontCandidates.first { $0.deviceType == .builtInWideAngleCamera } ?? frontCandidates.first
+        // A plain front camera takes custom exposure, so the wide comes first, then the ultra wide that iPads with
+        // Center Stage have in its place; without it, App Review's iPad would find no front camera. TrueDepth is only
+        // the fallback. Picked by type, because the order of a discovery session's devices isn't documented.
+        let front = frontCandidates.first { $0.deviceType == .builtInWideAngleCamera }
+            ?? frontCandidates.first { $0.deviceType == .builtInUltraWideCamera }
+            ?? frontCandidates.first
 
         let measuredBack = back.map { device in
             (device: device, kind: kind(of: device), focal: equivalentFocalLength(of: device))
@@ -65,7 +104,42 @@ struct DeviceCatalog {
             let lens = lensInfo(front, kind: .front, focal: equivalentFocalLength(of: front), relativeZoom: 1)
             cameras.append(Camera(device: front, lens: lens))
         }
-        return DeviceCatalog(cameras: cameras, presets: makePresets(for: cameras))
+        return DeviceCatalog(cameras: cameras, presets: makePresets(for: cameras), combined: combinedCamera(among: cameras))
+    }
+
+    /// All lenses: the back combined camera with the most lenses, each matched to the physical lens the catalog
+    /// drives on its own, so its photos can be named like that lens's button. nil where any lens doesn't match.
+    private static func combinedCamera(among cameras: [Camera]) -> Combined? {
+        let candidates = AVCaptureDevice.DiscoverySession(
+            deviceTypes: [.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera],
+            mediaType: .video,
+            position: .back
+        ).devices.filter { $0.isVirtualDevice && $0.constituentDevices.count >= 2 }
+        guard let device = candidates.max(by: { $0.constituentDevices.count < $1.constituentDevices.count }) else {
+            return nil
+        }
+        let back = cameras.filter { !$0.lens.isFront }
+        var lenses: [LensInfo] = []
+        for constituent in device.constituentDevices {
+            // By identifier, or by kind should a system ever give the lens inside another identifier.
+            guard let match = back.first(where: { $0.device.uniqueID == constituent.uniqueID })
+                    ?? back.first(where: { $0.lens.kind == kind(of: constituent) }),
+                  !lenses.contains(where: { $0.id == match.lens.id }) else { return nil }
+            lenses.append(match.lens)
+        }
+        let framing = LensMath.combinedFramingZooms(
+            switchOver: device.virtualDeviceSwitchOverVideoZoomFactors.map(\.doubleValue),
+            relativeZooms: lenses.map(\.relativeZoom)
+        )
+        let members = zip(device.constituentDevices, zip(lenses, framing)).map { constituent, pair in
+            Combined.Member(lens: pair.0, deviceType: constituent.deviceType.rawValue, framingZoom: pair.1)
+        }
+        // At zoom 1 the combined camera frames like its first lens, which is what the readings' zoom is relative to.
+        let first = lenses[0]
+        let lens = LensInfo(id: device.uniqueID, kind: first.kind, name: device.localizedName,
+                            equivalentFocalLength: first.equivalentFocalLength, relativeZoom: first.relativeZoom,
+                            aperture: first.aperture)
+        return Combined(camera: Camera(device: device, lens: lens), members: members)
     }
 
     // MARK: - Lens facts

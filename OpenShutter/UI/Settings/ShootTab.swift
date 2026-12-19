@@ -35,7 +35,9 @@ private struct PhotoTiles: View {
         let freshResolution = CameraSettings.default.capture.resolution.shownAs
         let quality = pickerSteps(Self.qualitySteps, current: capture.quality, default: Self.standardQuality,
                                   range: 0.5...1)
-        let notes = Self.formatNotes(capture: capture, photo: photo, presets: model.lensPresets)
+        // All lenses saves each lens's photo without RAW, so the RAW tile says so in place of its value.
+        let allLenses = model.allLensesActive
+        let notes = Self.formatNotes(capture: capture, photo: photo, presets: model.lensPresets, allLenses: allLenses)
             + [Self.processingLimitNote(capture.processing, photo: photo)]
 
         SettingsTileSection(.photo, notes: notes) {
@@ -56,8 +58,8 @@ private struct PhotoTiles: View {
             // be switched off on a camera without RAW.
             SettingsChoiceTile(.raw, "RAW", options: pickerOptions(Self.rawFormats(photo), current: raw),
                                selection: raw, title: \.title, tone: raw == RawFormat.none ? .off : .set,
-                               detail: raw.detail, isEnabled: shootsRAW || raw != RawFormat.none,
-                               reason: TileReason.notOnCamera) { picked in
+                               detail: raw.detail, isEnabled: !allLenses && (shootsRAW || raw != RawFormat.none),
+                               reason: allLenses ? TileReason.offWithAllLenses : TileReason.notOnCamera) { picked in
                 model.setRawFormat(picked)
             }
             // 12 MP and 48 MP on every iPhone, so a tap switches between them, as the Q menu's size tile does.
@@ -107,13 +109,18 @@ private struct PhotoTiles: View {
         return "This camera goes up to \(photo.maxProcessing.title) processing."
     }
 
-    /// Only what a shot saves differently from what the tiles say. A dimmed tile says why on itself.
-    private static func formatNotes(capture: CaptureOptions, photo: PhotoSupport, presets: [LensPreset]) -> [String?] {
+    /// Only what a shot saves differently from what the tiles say. A dimmed tile says why on itself, as RAW's does
+    /// while All lenses runs.
+    private static func formatNotes(capture: CaptureOptions, photo: PhotoSupport, presets: [LensPreset],
+                                    allLenses: Bool) -> [String?] {
         var notes: [String?] = [photo.heifNote(for: capture), photo.losslessNote(for: capture)]
         if capture.processedFormat == .none {
-            notes.append("Quality applies to Night and stacked photos.")
+            // All lenses saves a HEIF where RAW only is chosen, as the camera without RAW does.
+            notes.append(allLenses
+                ? "All lenses takes no RAW, so photos are \(photo.heif ? "HEIF" : "JPEG")."
+                : "Quality applies to Night and stacked photos.")
         }
-        notes += photo.rawNotes(for: capture, presets: presets)
+        if !allLenses { notes += photo.rawNotes(for: capture, presets: presets) }
         // Each size follows the person from lens to lens, so a lens without that size says what it gives instead.
         let shown = capture.resolution.shownAs
         if let delivered = photo.deliveredSize(capture.resolution), delivered.megapixelLabel != shown.title {
@@ -147,21 +154,26 @@ private struct CaptureTiles: View {
         let capture = model.settings.capture
         let photo = PhotoSupport(model.capabilities, isVideoMode: model.settings.mode == .video)
         let rawOff = capture.rawFormat == RawFormat.none
+        // All lenses gives a plain photo from each lens: no Live Photo, depth or constant color while it runs.
+        let allLenses = model.allLensesActive
+        let notes = allLenses ? [] : Self.featureNotes(capture: capture, photo: photo,
+                                                       autoWhiteBalance: model.settings.whiteBalance.isAuto)
+        let allLensesReason = TileReason.allLenses(model)
 
-        SettingsTileSection(.capture, notes: Self.featureNotes(capture: capture, photo: photo,
-                                                               autoWhiteBalance: model.settings.whiteBalance.isAuto)) {
+        SettingsTileSection(.capture, notes: notes) {
             SettingsToggleTile(.livePhoto, "Live Photo", model: model, setting: \.capture.livePhoto,
-                               isEnabled: photo.livePhoto && capture.allowsLivePhoto,
-                               reason: photo.livePhotoReason(for: capture))
+                               isEnabled: !allLenses && photo.livePhoto && capture.allowsLivePhoto,
+                               reason: allLenses ? TileReason.offWithAllLenses : photo.livePhotoReason(for: capture))
             // ImageIO writes a depth map into HEIF and JPEG only, and the photo pipeline embeds none beside RAW. Usable
             // while on under RAW, as RAW is while set: a zoomed shot that leaves RAW out still takes depth, which
             // holds the magnifier off, so it has to be switchable off here.
             SettingsToggleTile(.depth, "Depth", model: model, setting: \.capture.depth,
-                               isEnabled: photo.depth && !capture.processedFormat.isLossless
+                               isEnabled: !allLenses && photo.depth && !capture.processedFormat.isLossless
                                    && (rawOff || capture.depth),
-                               reason: photo.depthReason(for: capture))
+                               reason: allLenses ? TileReason.offWithAllLenses : photo.depthReason(for: capture))
             SettingsToggleTile(.constantColor, "Constant color", model: model, setting: \.capture.constantColor,
-                               isEnabled: photo.constantColor, reason: TileReason.notOnCamera)
+                               isEnabled: !allLenses && photo.constantColor,
+                               reason: allLenses ? TileReason.offWithAllLenses : TileReason.notOnCamera)
             SettingsToggleTile(.lensCorrection, "Lens correction", model: model, setting: \.capture.lensCorrection,
                                isEnabled: photo.lensCorrection, reason: TileReason.notOnCamera)
             SettingsToggleTile(.mirrorFront, "Mirror front camera", model: model, setting: \.capture.mirrorFront)
@@ -173,6 +185,9 @@ private struct CaptureTiles: View {
             SettingsToggleTile(.fasterShooting, "Prioritize faster shooting", model: model,
                                setting: \.capture.prioritizeSpeed,
                                hint: "Lets the camera keep up with quick shots at a little less quality.")
+            SettingsToggleTile(.allLenses, "All lenses", model: model, setting: \.capture.allLenses,
+                               isEnabled: allLensesReason == nil, reason: allLensesReason,
+                               hint: "Each press takes a photo with every back lens. Keep the one you want in the gallery.")
         }
     }
 

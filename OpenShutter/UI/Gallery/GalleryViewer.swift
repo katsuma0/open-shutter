@@ -8,7 +8,8 @@ import CameraCore
 /// so the photo gets the whole screen; zooming back out, or lowering the info panel, brings them back. With Reduce
 /// Motion there is no swipe down to the grid, so they don't step aside on their own. The back button and a swipe down
 /// lead to the grid. Info, or a swipe up on a photo, raises the info panel under it. After Save as copy the viewer
-/// moves to the copy, and a short note says it was saved.
+/// moves to the copy, and a short note says it was saved. A photo from an All lenses shot names its lens under the
+/// date, and Keep, at the top right, deletes the other lenses' photos of that shot and stays on this one.
 struct GalleryViewer: View {
     let library: CaptureLibrary
     let startID: String
@@ -44,6 +45,9 @@ struct GalleryViewer: View {
     @State private var isPreparingShare = false
     /// iOS's own delete confirmation is up, which the bars' wait can't see; hiding under it loses them on Cancel.
     @State private var isDeleting = false
+    /// Photos Keep has moved to Recently Deleted that the library still lists until its fetch catches up, so Keep
+    /// doesn't ask for them a second time meanwhile.
+    @State private var keptAway: Set<String> = []
     @State private var failure: String?
     /// A page's size in points. The pages are full screen, so one is every page's; the neighbours are preheated at it.
     @State private var pageSize: CGSize = .zero
@@ -73,6 +77,9 @@ struct GalleryViewer: View {
             || motion.isOpen || isPreparingShare || isDeleting || shareURLs != nil || editing != nil || failure != nil
         // The title says LIVE or LIVE OFF where Photos would lay its badge over the picture.
         let live: Bool? = current.flatMap { LivePhotoBadge(for: $0) }.map { !$0.isOff }
+        // All lenses: the lens that took this photo, for the title, and the rest of its shot, for Keep.
+        let lens = current.flatMap { library.entry(for: $0.localIdentifier)?.lens }
+        let otherLenses = keepCandidates(for: current)
         ZStack {
             Color.black
                 .ignoresSafeArea()
@@ -95,8 +102,9 @@ struct GalleryViewer: View {
             ToolbarItem(placement: .principal) {
                 ViewerTitle(date: current?.creationDate,
                             position: currentID.flatMap { assets?.index(of: $0) }, total: assets?.count ?? 0,
-                            live: live)
+                            live: live, lens: lens)
             }
+            keepItem(others: otherLenses)
             ToolbarItemGroup(placement: .bottomBar) {
                 bottomButtons(for: current)
                     // Thin, as the camera's top bar draws its glyphs.
@@ -141,6 +149,7 @@ struct GalleryViewer: View {
         .onChange(of: assets.map { ObjectIdentifier($0.result) }) {
             keepCurrentPage()
             landOnCopy()
+            settleKeep()
         }
         .onChange(of: currentID) { _, id in
             isZoomed = false
@@ -336,6 +345,29 @@ struct GalleryViewer: View {
         .accessibilityHint("Moves it to Recently Deleted in Photos.")
     }
 
+    /// Keep, for a photo from an All lenses shot while another lens's photo of it is still in the library. At the top,
+    /// beside the title that names the lens, so the five places along the bottom never move for it. Thin and white,
+    /// like them.
+    @ToolbarContentBuilder
+    private func keepItem(others: [PHAsset]) -> some ToolbarContent {
+        if !others.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                Button {
+                    keep(others)
+                } label: {
+                    Label("Keep this lens", systemImage: "checkmark.circle")
+                }
+                .fontWeight(.light)
+                .tint(.white)
+                // Dimmed while iOS asks, and where Photos lets the app delete none of the others.
+                .disabled(isDeleting || !others.contains { $0.canPerform(.delete) })
+                // A phone with two back lenses always leaves one.
+                .accessibilityHint(others.count == 1 ? "Moves the other lens's photo to Recently Deleted in Photos."
+                                                     : "Moves the other lenses' photos to Recently Deleted in Photos.")
+            }
+        }
+    }
+
     // MARK: - Actions
 
     /// A tap on the photo lowers the panel when it is up, else shows or hides the bars. Either way the bars are the
@@ -466,6 +498,35 @@ struct GalleryViewer: View {
         }
     }
 
+    /// All lenses: the other lenses' photos of this one's shot that Keep would delete. The library's own list, less the
+    /// ones Keep has just sent to Recently Deleted.
+    private func keepCandidates(for asset: PHAsset?) -> [PHAsset] {
+        guard let asset else { return [] }
+        return library.otherLensPhotos(of: asset.localIdentifier).filter { !keptAway.contains($0.localIdentifier) }
+    }
+
+    /// Keep: the other lenses' photos of this one's shot go to Recently Deleted, under one confirmation from iOS. The
+    /// pager stays on this page as theirs leave, as it does for any page that stays (keepCurrentPage).
+    private func keep(_ others: [PHAsset]) {
+        let doomed = others.filter { $0.canPerform(.delete) }
+        guard !doomed.isEmpty, !isDeleting else { return }
+        isDeleting = true
+        Task {
+            defer { isDeleting = false }
+            do {
+                try await library.delete(doomed)
+                // The library may not have fetched again yet, and lists them until it has (settleKeep).
+                let listed = doomed.map(\.localIdentifier).filter { library.assets?.index(of: $0) != nil }
+                keptAway.formUnion(listed)
+            } catch {
+                if !CaptureLibrary.isCancellation(error) {
+                    failure = doomed.count == 1 ? "The other photo couldn't be deleted."
+                                                : "The other photos couldn't be deleted."
+                }
+            }
+        }
+    }
+
     /// Save as copy: the viewer moves to the copy once the library lists it, and the note shows once the editor has
     /// gone. recordCopy has started a fetch already, which may be done by now, so the library is checked at once.
     private func copySaved(_ id: String) {
@@ -512,11 +573,19 @@ struct GalleryViewer: View {
         }
         currentID = assets.identifiers[min(max(lastIndex, 0), assets.count - 1)]
     }
+
+    /// The library no longer lists what Keep sent away, so there is nothing left to hold back. A photo brought back
+    /// from Recently Deleted later counts again.
+    private func settleKeep() {
+        guard !keptAway.isEmpty, let assets = library.assets else { return }
+        let listed = keptAway.filter { assets.index(of: $0) != nil }
+        if listed.count != keptAway.count { keptAway = listed }
+    }
 }
 
-/// The date over the picture, and under it where the picture sits in the gallery, "12 / 214", then LIVE or LIVE OFF
-/// for a Live Photo, in the app's own small capitals rather than Apple's badge over the picture. How it was shot is
-/// in the info panel.
+/// The date over the picture, and under it where the picture sits in the gallery, "12 / 214", then the lens of a photo
+/// from an All lenses shot, "4×", and LIVE or LIVE OFF for a Live Photo, in the app's own small capitals rather than
+/// Apple's badge over the picture. How it was shot is in the info panel.
 private struct ViewerTitle: View {
     let date: Date?
     /// Zero-based; nil while the page is unknown.
@@ -524,9 +593,11 @@ private struct ViewerTitle: View {
     let total: Int
     /// LivePhotoBadge's rule: true for a Live Photo that plays as one, false with Live off, nil for anything else.
     let live: Bool?
+    /// All lenses: the lens that took the photo, as its button names it; nil for any other photo.
+    let lens: String?
 
     var body: some View {
-        // A lone photo has no count, but a Live one still says so.
+        // A lone photo has no count, but a Live one still says so, and an All lenses one its lens.
         let count = total > 1 ? position : nil
         VStack(spacing: 1) {
             Text(GalleryText.dateLine(date))
@@ -534,7 +605,7 @@ private struct ViewerTitle: View {
                 .foregroundStyle(.primary)
                 .lineLimit(1)
                 .minimumScaleFactor(0.75)
-            if count != nil || live != nil {
+            if count != nil || live != nil || lens != nil {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if let count {
                         Text("\(count + 1) / \(total)")
@@ -543,6 +614,14 @@ private struct ViewerTitle: View {
                             .contentTransition(.numericText(value: Double(count)))
                             .tracking(0.6)
                             .accessibilityLabel("\(count + 1) of \(total)")
+                    }
+                    if let lens {
+                        // In the lens buttons' figures, which roll from lens to lens as the count does.
+                        Text(lens)
+                            .font(InfoPanelStyle.label.monospacedDigit())
+                            .contentTransition(.numericText())
+                            .tracking(0.6)
+                            .accessibilityLabel(GalleryText.spokenLens(lens))
                     }
                     if let live {
                         Text(live ? "LIVE" : "LIVE OFF")
@@ -556,6 +635,7 @@ private struct ViewerTitle: View {
                 // The word comes and goes with the page, inside the count's roll, so the line settles in one move.
                 .animation(Theme.Motion.roll, value: count)
                 .animation(Theme.Motion.roll, value: live)
+                .animation(Theme.Motion.roll, value: lens)
             }
         }
         // Two lines have to fit the bar's height.

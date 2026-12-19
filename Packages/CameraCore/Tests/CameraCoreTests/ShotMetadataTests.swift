@@ -865,6 +865,45 @@ final class ShotMetadataTests: XCTestCase {
         }
     }
 
+    func testLensSetFieldsOnlyOnAllLensesPhotos() {
+        let tele = LensSetPosition(group: group, zoom: 4)
+        let fields = xmp(ShotMetadataBuilder.additions(photo(ShotContext(mode: .photo, lensSet: tele))))
+        XCTAssertEqual(fields[.lensSet], "6F9619FF-8B86-D011-B42D-00C04FC964FF")
+        XCTAssertEqual(fields[.lensSetLens], "4")
+        let ultraWide = xmp(ShotMetadataBuilder.additions(photo(ShotContext(mode: .photo,
+                                                                            lensSet: LensSetPosition(group: group,
+                                                                                                     zoom: 0.5)))))
+        XCTAssertEqual(ultraWide[.lensSetLens], "0.5")
+        XCTAssertEqual(ultraWide[.lensSet], fields[.lensSet])
+        // A zoom nobody knows leaves the lens out, never the set.
+        let unknown = xmp(ShotMetadataBuilder.additions(photo(ShotContext(mode: .photo,
+                                                                          lensSet: LensSetPosition(group: group,
+                                                                                                   zoom: .nan)))))
+        XCTAssertNotNil(unknown[.lensSet])
+        XCTAssertNil(unknown[.lensSetLens])
+
+        // Any other photo, a movie and a stack carry neither.
+        let plain = xmp(ShotMetadataBuilder.additions(photo()))
+        var filming = ShotContext(mode: .video, video: VideoSettings())
+        filming.lensSet = tele
+        let video = ShotMetadataBuilder.movie(photo(filming), livePhoto: false)
+        let live = ShotMetadataBuilder.movie(photo(ShotContext(mode: .photo, livePhoto: true, lensSet: tele)),
+                                             livePhoto: true)
+        let stacked = xmp(ShotMetadataBuilder.rendered(stack(blend: .additive, frameSeconds: 1, iso: 50, used: 4,
+                                                             context: ShotContext(mode: .long, lensSet: tele))))
+        for field in [ShotXMP.Field.lensSet, .lensSetLens] {
+            XCTAssertNil(plain[field], field.rawValue)
+            XCTAssertNil(stacked[field], field.rawValue)
+            XCTAssertFalse((video + live).contains { $0.key == .app(field) }, field.rawValue)
+        }
+    }
+
+    func testLensSetLabelReadsAsTheLensButtons() {
+        XCTAssertEqual(LensSetPosition(group: group, zoom: 0.5).label, ".5\u{00D7}")
+        XCTAssertEqual(LensSetPosition(group: group, zoom: 1).label, "1\u{00D7}")
+        XCTAssertEqual(LensSetPosition(group: group, zoom: 4).label, "4\u{00D7}")
+    }
+
     func testTimerIntervalFocusAndLocks() {
         let context = ShotContext(mode: .photo, aeLocked: false, focus: .auto, focusHeld: true, timerSeconds: 3,
                                   interval: SequencePosition(index: 3, count: 20))

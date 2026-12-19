@@ -56,11 +56,14 @@ private struct ManualFocusTiles: View {
         let peaks = display.peaking != .off
 
         SettingsTileSection(.manualFocus, notes: [Self.depthNote(caps: caps, settings: model.settings)]) {
-            // It enlarges the frame while the lens is focused by hand, which some cameras can't do.
+            // It enlarges the frame while the lens is focused by hand, which some cameras can't do, and All lenses
+            // doesn't: it runs on autofocus.
             SettingsChoiceTile(.magnifier, "Focus magnifier", options: FocusMagnifier.allCases, selection: magnifier,
                                title: \.title, tone: .of(magnifier, default: fresh.focusOptions.magnifier, off: .off),
                                detail: "Enlarges the frame while you focus by hand.",
-                               isEnabled: caps.supportsManualFocus, reason: TileReason.notOnCamera) { power in
+                               isEnabled: caps.supportsManualFocus,
+                               reason: model.allLensesActive ? TileReason.offWithAllLenses
+                                   : TileReason.notOnCamera) { power in
                 model.updateSettings { $0.focusOptions.magnifier = power }
             }
             SettingsChoiceTile(.peaking, "Focus peaking", options: PeakingMode.allCases, selection: display.peaking,
@@ -102,7 +105,9 @@ private struct ManualFocusTiles: View {
     /// then (magnifierOffered). It goes by what the photo output is set up for: PNG and TIFF ask for no depth, and
     /// VIDEO takes the photo output out, so the magnifier works there.
     private static func depthNote(caps: CameraCapabilities, settings: CameraSettings) -> String? {
-        let holds = settings.mode != .video && DeviceOptions(settings: settings).depth && caps.depthSupported
+        // Not while All lenses runs: its photos take no depth, whatever the setting says.
+        let holds = settings.mode != .video && !caps.runsAllLenses && DeviceOptions(settings: settings).depth
+            && caps.depthSupported
         return holds ? "The magnifier is off while Depth is on." : nil
     }
 }

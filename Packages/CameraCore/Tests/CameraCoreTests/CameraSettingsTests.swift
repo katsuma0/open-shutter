@@ -64,6 +64,7 @@ final class CameraSettingsTests: XCTestCase {
         s.capture.prioritizeSpeed = true
         s.capture.artist = "Ana Lucía Peña"
         s.capture.copyright = "\u{00A9} 2026 Ana Lucía Peña. \"All\" rights reserved."
+        s.capture.allLenses = true
         s.exposure.aeMaxShutter = 1.0 / 60
         s.exposure.faceDriven = .off
         s.exposure.lowLightBoost = true
@@ -174,7 +175,7 @@ final class CameraSettingsTests: XCTestCase {
     /// Keys this version added, by path ("controls.dialTicks").
     private let addedKeys = [
         "appearance", "accessibility", "topBar", "startup", "setups",
-        "capture.prioritizeSpeed", "capture.artist", "capture.copyright", "capture.highQuality",
+        "capture.prioritizeSpeed", "capture.artist", "capture.copyright", "capture.highQuality", "capture.allLenses",
         "focusOptions.magnifier",
         "display.dimDuringLongShots", "display.showSteadySign",
         "video.allowAudioPlayback",
@@ -212,6 +213,8 @@ final class CameraSettingsTests: XCTestCase {
         XCTAssertFalse(settings.capture.prioritizeSpeed)
         XCTAssertEqual(settings.capture.artist, "")
         XCTAssertEqual(settings.capture.copyright, "")
+        // One press took one photo.
+        XCTAssertFalse(settings.capture.allLenses)
         XCTAssertFalse(settings.video.allowAudioPlayback)
         XCTAssertEqual(settings.appearance, AppearanceOptions())
         XCTAssertEqual(settings.accessibility, AccessibilityOptions())
@@ -244,6 +247,7 @@ final class CameraSettingsTests: XCTestCase {
         expected.capture.artist = ""
         expected.capture.copyright = ""
         expected.capture.highQuality = false
+        expected.capture.allLenses = false
         expected.focusOptions.magnifier = .x5
         expected.setups = CameraSetups()
         expected.display.dimDuringLongShots = false
@@ -267,7 +271,8 @@ final class CameraSettingsTests: XCTestCase {
             {"controls":{"haptics":false,"volumeUpAction":"selfie","volumeDownAction":"zoomIn","hapticStrength":3,
             "dialTicks":"no","zoomTicks":"lensValues"},
             "display":{"grid":"thirds","dimDuringLongShots":"yes","showSteadySign":"no"},
-            "capture":{"quality":0.75,"prioritizeSpeed":"yes","artist":42,"copyright":"Sam","highQuality":"yes"},
+            "capture":{"quality":0.75,"prioritizeSpeed":"yes","artist":42,"copyright":"Sam","highQuality":"yes",
+            "allLenses":"on"},
             "focusOptions":{"smooth":true,"magnifier":"x20"},
             "video":{"audio":false,"allowAudioPlayback":{}},
             "appearance":"dark","accessibility":{"largerLabels":true,"reduceMotion":"on"},
@@ -275,6 +280,7 @@ final class CameraSettingsTests: XCTestCase {
             """#
         let decoded = CameraSettings.decoded(from: Data(json.utf8))
         XCTAssertFalse(decoded.capture.highQuality)
+        XCTAssertFalse(decoded.capture.allLenses)
         XCTAssertEqual(decoded.focusOptions.magnifier, .x5)
         XCTAssertTrue(decoded.focusOptions.smooth)
         XCTAssertEqual(decoded.setups, CameraSetups())
@@ -307,12 +313,13 @@ final class CameraSettingsTests: XCTestCase {
         let set = #"""
             {"controls":{"volumeUpAction":"brighter","volumeDownAction":"nextLens","hapticStrength":"strong",
             "dialTicks":false},"display":{"dimDuringLongShots":true,"showSteadySign":false},
-            "capture":{"prioritizeSpeed":true,"artist":"Sam","copyright":"","highQuality":true},
+            "capture":{"prioritizeSpeed":true,"artist":"Sam","copyright":"","highQuality":true,"allLenses":true},
             "focusOptions":{"magnifier":"off"},"video":{"allowAudioPlayback":true},
             "appearance":{"scheme":"light","accent":"green"},"topBar":{"leading":["level"],"trailing":[]}}
             """#
         let chosen = CameraSettings.decoded(from: Data(set.utf8))
         XCTAssertTrue(chosen.capture.highQuality)
+        XCTAssertTrue(chosen.capture.allLenses)
         XCTAssertEqual(chosen.focusOptions.magnifier, .off)
         XCTAssertEqual(chosen.controls.volumeUpAction, .brighter)
         XCTAssertEqual(chosen.controls.volumeDownAction, .nextLens)

@@ -73,6 +73,9 @@ final class CameraModel {
         }
     }
     private(set) var recordingDuration: TimeInterval = 0
+    /// VIDEO's time left to record at the format in use, from the newest storage reading (watchStorage). Kept between
+    /// readings and written only when its text or its warning changes, so the readouts redraw seldom and alone.
+    private(set) var recordingTimeLeft: RecordingTimeLeft?
     private(set) var lastCapture: CaptureResult?
     private(set) var recentCaptures: [CaptureResult] = []
     /// Each entry of recentCaptures' place in captureOrder, kept in step with it.
@@ -156,6 +159,15 @@ final class CameraModel {
     @ObservationIgnored private var reticleTask: Task<Void, Never>?
     @ObservationIgnored private var externalSyncTask: Task<Void, Never>?
     @ObservationIgnored private var microphoneNoticeShown = false
+    /// The newest storage reading, and the loop that takes them while VIDEO shows (watchStorage).
+    @ObservationIgnored private var storage: StorageStatus?
+    @ObservationIgnored private var storageTask: Task<Void, Never>?
+    /// Said once each: the last minute once a recording, a nearly full phone once a launch.
+    @ObservationIgnored private var lastMinuteNoticeShown = false
+    @ObservationIgnored private var lowStorageNoticeShown = false
+    /// The recording in progress ended by itself because the storage came down to the recorder's reserve.
+    @ObservationIgnored private var recordingStoppedFull = false
+    @ObservationIgnored private let battery = BatteryWatch()
     @ObservationIgnored private var lastBackPresetID: String?
     @ObservationIgnored private var adoptNextWhiteBalanceReading = false
     @ObservationIgnored private var bulbHoldActive = false
@@ -342,7 +354,8 @@ final class CameraModel {
     /// the recording lens zooms to the next button's value past the zoom asked for last, as the lens buttons do, and
     /// wraps once no value it can reach is left.
     func selectNextLens() {
-        let presets = backLensPresets
+        // All lenses steps through the framings of the lenses it takes its photos with.
+        let presets = allLensesActive ? allLensesButtons : backLensPresets
         guard !presets.isEmpty else { return }
         if activity == .recording {
             // A movie keeps its lens, so the active button can stay on a shorter one while the zoom moves on (the
@@ -463,6 +476,8 @@ final class CameraModel {
                 // The last step, or a newer request called off the rest.
                 releaseZoomTarget(after: 0, generation: generation)
             }
+            // All lenses turned on or off while this swap was on its way, or back on a back lens with it on.
+            syncAllLenses()
             applyPendingLensChange()
         }
     }
@@ -626,6 +641,8 @@ final class CameraModel {
             locationProvider.setEnabled(false)
             backend.stop()
             backendRunning = false
+            watchStorage()
+            battery.stop()
         } else if pausedForGallery, !isReviewPresented {
             pausedForGallery = false
             guard hasStarted, !inBackground, authorization == .authorized, !backendRunning else { return }
@@ -636,10 +653,13 @@ final class CameraModel {
     // MARK: Spoken status and look
 
     /// Speak status (Accessibility settings). Never while filming, where the microphone would record it, nor in
-    /// PHOTO with Live Photo on, whose movie starts before the shot and would keep the countdown's last word.
+    /// PHOTO with Live Photo on, whose movie starts before the shot and would keep the countdown's last word. All
+    /// lenses records no movie, so it speaks with Live Photo on.
     private func speak(_ text: String) {
         guard settings.accessibility.speakStatus, settings.mode != .video else { return }
-        if settings.mode == .photo, settings.capture.livePhoto, capabilities.livePhotoSupported { return }
+        if settings.mode == .photo, settings.capture.livePhoto, capabilities.livePhotoSupported, !allLensesActive {
+            return
+        }
         spoken.say(text)
     }
 
@@ -718,6 +738,9 @@ final class CameraModel {
         mirrorHaptics()
         mirrorLook()
         dimmer.onChange = { [weak self] _ in self?.dimmingDidChange() }
+        battery.onWarning = { [weak self] level in
+            self?.showToast("Battery at \(level)%.", symbol: "battery.25percent")
+        }
     }
 
     // MARK: - Lifecycle
@@ -764,6 +787,8 @@ final class CameraModel {
         locationProvider.setEnabled(false)
         backend.stop()
         backendRunning = false
+        watchStorage()
+        battery.stop()
         dimmer.restore()
         spoken.stop()
     }
@@ -789,6 +814,8 @@ final class CameraModel {
         inBackground = true
         spoken.stop()
         setMagnified(false)
+        // Also with the camera already paused under the gallery: the readings are for the screen in front.
+        battery.stop()
         guard backendRunning else { return }
         // The scene in front of the lens will have changed by the time the app comes back.
         releaseLock()
@@ -813,6 +840,7 @@ final class CameraModel {
         locationProvider.setEnabled(false)
         backend.stop()
         backendRunning = false
+        watchStorage()
     }
 
     func requestCameraAccess() async {
@@ -855,12 +883,18 @@ final class CameraModel {
         refreshSteadyStatus()
         updateDimming()
         updateGalleryPause()
+        // Storage readings come every 2 s while a movie records and every 30 s otherwise, and a recording that starts
+        // or ends brings one at once.
+        if (old == .recording) != (activity == .recording) {
+            watchStorage()
+        }
         // The Camera Control's controls dim while a shot runs and the mode can't change, and come back after.
         applyCameraControls()
         // The camera is free again: a lens button's swap parked behind the shot, a recording, a cancelled countdown or
         // a bracket happens now. Not as a countdown runs out, whose shot starts in this same turn on the lens it was
         // framed with, and not under a gallery that has just stopped the camera.
         if activity == .idle, !countdownRanOut {
+            syncAllLenses()
             replayParkedLensChange()
         }
     }
@@ -900,13 +934,15 @@ final class CameraModel {
                 lensSwitchInFlight = false
                 setSwitchingLensVisibly(false)
                 guard backendRunning, attempt == backendStarts else { return }
-            } else if running == wanted {
+            } else if running == wanted, !allLensesActive {
+                // All lenses' combined camera kept the framing it showed; the settings' zoom is its lens's to go
+                // back to.
                 lastZoomCommand = Date()
                 backend.setZoomFactor(settings.zoom, rampRate: nil)
             }
         }
         refreshLenses()
-        requestedDisplayZoom = settingsDisplayZoom
+        requestedDisplayZoom = restingDisplayZoom
         applyAll()
         if settings.mode == .video {
             await backend.configureForVideo(settings.video)
@@ -916,6 +952,11 @@ final class CameraModel {
         }
         motionMonitor.start()
         locationProvider.setEnabled(settings.capture.saveLocation)
+        watchStorage()
+        battery.start()
+        noteStorageAlmostFull()
+        // The camera starts on a lens of its own, and All lenses moves it to the combined camera from there.
+        syncAllLenses()
         // A lens or zoom asked for while the start was bringing the camera back to its lens.
         replayParkedLensChange()
     }
@@ -1094,6 +1135,31 @@ final class CameraModel {
             if haptic { Haptics.tap() }
             return
         }
+        // All lenses: every lens takes its photo whichever button is lit, so a lens button only moves the preview to
+        // that lens's framing, and the lens to go back to stays as it was.
+        if allLensesActive, let lens = capabilities.allLenses.first(where: { $0.preset.lensID == preset.lensID }) {
+            pendingPreset = nil
+            pendingZoom = nil
+            if haptic { Haptics.tap() }
+            showAllLensesFraming(lens)
+            return
+        }
+        // Back from the selfie camera with All lenses on: straight to the combined camera, with this lens as the one
+        // to go back to, rather than through this lens on its own first.
+        if !allLensesActive, backendRunning, photosInFlight == 0, !bracketInProgress, activeLens?.isFront == true,
+           allLensesWanted(onLens: preset.lensID) {
+            pendingPreset = nil
+            pendingZoom = nil
+            lastBackPresetID = preset.id
+            activePresetID = preset.id
+            settings.lensID = preset.lensID
+            settings.zoom = preset.zoomFactor
+            requestedDisplayZoom = preset.displayZoom
+            scheduleSave()
+            if haptic { Haptics.tap() }
+            syncAllLenses()
+            return
+        }
         let current = backend.activeLensID
         // Another zoom step on the same lens leaves the session alone, so only a lens switch waits for the photos.
         if current != preset.lensID, photosInFlight > 0 {
@@ -1192,7 +1258,8 @@ final class CameraModel {
     /// little past the next lens's own value instead of swapping back and forth at the boundary; the lift then
     /// chooses strictly.
     func setDisplayZoom(_ zoom: Double, animated: Bool, continuing: Bool = false) {
-        guard zoom.isFinite, zoom > 0 else { return }
+        // All lenses frames with its lens buttons alone: a zoom would move nothing the photos take.
+        guard zoom.isFinite, zoom > 0, !allLensesActive else { return }
         // A zoom drops a lens choice still parked, which the Camera Control's Lens picker shows. Only then: this runs
         // at the finger's rate.
         let parkedBefore = pendingPreset?.id
@@ -1277,6 +1344,8 @@ final class CameraModel {
                 updateActivePreset()
                 scheduleSave()
                 releaseZoomTarget(after: 0, generation: generation)
+                // All lenses turned on or off while this swap was on its way.
+                syncAllLenses()
                 applyPendingLensChange()
             }
             return
@@ -1338,8 +1407,9 @@ final class CameraModel {
                 ?? lensPresets.first(where: { preset in lenses.first(where: { $0.id == preset.lensID })?.isFront == false })
             if let back { select(back) }
         } else {
-            // During a switch the active preset can still be the selfie one, which would trap the flip there.
-            if let id = activePresetID, let preset = lensPresets.first(where: { $0.id == id }),
+            // During a switch the active preset can still be the selfie one, which would trap the flip there. All
+            // lenses' lit button is only a framing, so the lens chosen before it is the one to come back to.
+            if !allLensesActive, let id = activePresetID, let preset = lensPresets.first(where: { $0.id == id }),
                lenses.first(where: { $0.id == preset.lensID })?.isFront == false {
                 lastBackPresetID = id
             }
@@ -1811,6 +1881,25 @@ final class CameraModel {
         }
         if photosAccessBlocksShot() { return }
         if settings.mode == .video {
+            // From the last reading rather than a new one, so the press starts at once. Under the reserve the movie
+            // output would stop the moment it began.
+            if let free = storage?.freeBytes, free < RecordingBudget.reserveBytes {
+                // That reading can predate a camera stop or a movie whose save failed and was deleted, with space
+                // freed since: read again before saying no.
+                Task {
+                    let fresh = await backend.readStorage()
+                    storage = fresh
+                    updateTimeLeft()
+                    guard activity == .idle, backendRunning, canCapture, settings.mode == .video else { return }
+                    if let free = fresh.freeBytes, free < RecordingBudget.reserveBytes {
+                        showToast("Not enough storage to record.", symbol: "internaldrive")
+                        Haptics.warning()
+                    } else {
+                        startRecording()
+                    }
+                }
+                return
+            }
             startRecording()
             return
         }
@@ -1869,6 +1958,9 @@ final class CameraModel {
     /// adds no picture to that.
     private var photosAllowAnotherShot: Bool {
         if settings.mode == .video { return photosInFlight == 0 }
+        // A press now would be built for the camera being left: one fused photo on the way on, a photo still without
+        // RAW or Live Photo on the way off.
+        if allLensesSyncing { return false }
         if photosInFlight > 0, !(pressTakesPlainPhoto && photoOutputReady) { return false }
         return photosInFlight + photosSaving < maxPhotosInFlight
     }
@@ -2097,6 +2189,12 @@ final class CameraModel {
         case .manual where shutterIsStacked:
             await performStack(request: makeStackRequest(plan: manualStackPlan, bulb: false, noiseReduction: 0))
         case .photo, .manual:
+            // All lenses takes one photo with every lens and no bracket, and the shutter waits for the whole set, as
+            // it does for a bracket.
+            if allLensesActive {
+                await performPhoto(bracket: .off)
+                return
+            }
             switch settings.capture.bracket.kind {
             case .focus:
                 await performFocusBracket()
@@ -2138,8 +2236,8 @@ final class CameraModel {
             }
         }
         let request = makePhotoRequest(bracket: bracket, position: position)
-        // Read before the shot, since the zoom can change while it is processed.
-        let rawNeedsOneX = rawBlockedByZoom
+        // Read before the shot, since the zoom can change while it is processed. All lenses asks for no RAW at all.
+        let rawNeedsOneX = rawBlockedByZoom && !request.allLenses
         let inMacro = isMacro
         do {
             let results = try await backend.capturePhoto(request) { [weak self] progress in
@@ -2188,6 +2286,7 @@ final class CameraModel {
     private func photoLeftCamera() {
         photosInFlight -= 1
         if photosInFlight == 0, !lensSwitchInFlight, !activity.isBusy, backendRunning {
+            syncAllLenses()
             applyPendingLensChange()
         }
         updateGalleryPause()
@@ -2345,6 +2444,8 @@ final class CameraModel {
     }
 
     private func startRecording() {
+        lastMinuteNoticeShown = false
+        recordingStoppedFull = false
         activity = .recording
         recordingDuration = 0
         let request = VideoRequest(settings: settings.video, location: currentLocation, shot: shotContext())
@@ -2361,10 +2462,15 @@ final class CameraModel {
     private func stopRecording() {
         guard activity == .recording else { return }
         activity = .saving
+        let storageFull = recordingStoppedFull
         Task {
             do {
                 let result = try await backend.stopRecording()
                 handle([result])
+                // The storage ended the movie, but it is whole and in Photos: news rather than an error.
+                if storageFull, result.savedToLibrary {
+                    showToast("Storage is full. The video was saved.", symbol: "internaldrive")
+                }
             } catch {
                 report(error)
             }
@@ -2442,7 +2548,7 @@ final class CameraModel {
         shot.processing = effectiveProcessing
         shot.flash = capture.flash
         shot.livePhoto = livePhoto
-        return PhotoRequest(
+        var request = PhotoRequest(
             processedFormat: capture.processedFormat,
             rawFormat: capture.rawFormat,
             // HEIF High and JPEG High save at their own quality, whatever the slider says.
@@ -2461,6 +2567,9 @@ final class CameraModel {
             bracketBase: manualBase,
             shot: shot
         )
+        // A plain photo from every lens, without what the combined camera's photos can't carry.
+        if allLensesActive { request.takeWithAllLenses() }
+        return request
     }
 
     /// Tells the camera the photo a press would take now, so it sets up for it ahead of the press: unprepared, a 48 MP
@@ -2575,6 +2684,73 @@ final class CameraModel {
         }
     }
 
+    // MARK: - Storage
+
+    /// Reads the storage at once, then every 30 s while VIDEO shows and the camera runs, every 2 s while a movie
+    /// records. Called wherever one of those changes; outside VIDEO, or with the camera stopped, it only ends the loop.
+    private func watchStorage() {
+        storageTask?.cancel()
+        storageTask = nil
+        guard settings.mode == .video, backendRunning else { return }
+        storageTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                let status = await self.backend.readStorage()
+                guard !Task.isCancelled else { return }
+                self.storage = status
+                self.updateTimeLeft()
+                let seconds: UInt64 = self.activity == .recording ? 2 : 30
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            }
+        }
+    }
+
+    /// The time left from the newest reading, for the format this lens records and the codec the movie falls back
+    /// to (MovieRecorder). While a movie records, what its file really takes over from the nominal rate.
+    private func updateTimeLeft() {
+        guard let storage, let free = storage.freeBytes else { return }
+        var video = recordedVideo
+        let codecs = capabilities.videoCodecs
+        if !codecs.isEmpty {
+            video.codec = [video.codec, .hevc, .h264].first(where: codecs.contains) ?? video.codec
+        }
+        let recording = activity == .recording
+        var rate = RecordingBudget.nominalBitsPerSecond(for: video)
+        if recording {
+            rate = RecordingBudget.blendedBitsPerSecond(nominal: rate, bytesWritten: storage.recordedBytes,
+                                                        secondsRecorded: storage.recordedSeconds)
+        }
+        guard let seconds = RecordingBudget.secondsLeft(freeBytes: free, reserveBytes: RecordingBudget.reserveBytes,
+                                                        bitsPerSecond: rate) else { return }
+        let left = RecordingTimeLeft(text: RecordingBudget.text(secondsLeft: seconds),
+                                     spoken: RecordingBudget.spokenText(secondsLeft: seconds),
+                                     isLow: seconds < RecordingBudget.warningSeconds)
+        if left != recordingTimeLeft { recordingTimeLeft = left }
+        // Not at none left, where the movie output is already ending the movie and says so itself.
+        if recording, seconds > 0, seconds <= RecordingBudget.lastMinuteSeconds, !lastMinuteNoticeShown {
+            lastMinuteNoticeShown = true
+            showToast("1 min of storage left.", symbol: "internaldrive")
+        }
+    }
+
+    /// Once a launch, as the camera opens or comes back to the front, in every mode: a photo needs room too, and a
+    /// full phone only says so once the shot is taken and can't be saved.
+    private func noteStorageAlmostFull() {
+        guard !lowStorageNoticeShown else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let status = await self.backend.readStorage()
+            // Not over another toast, such as the microphone notice that also comes once as the camera opens: it
+            // waits for a later camera start instead.
+            guard let free = status.freeBytes, free < RecordingBudget.lowSpaceBytes, !self.lowStorageNoticeShown,
+                  self.toast == nil else {
+                return
+            }
+            self.lowStorageNoticeShown = true
+            self.showToast("Storage is almost full.", symbol: "internaldrive")
+        }
+    }
+
     // MARK: - Settings
 
     /// Mutates settings, saves them, and re-applies whatever changed to the backend. The interface options only
@@ -2615,6 +2791,12 @@ final class CameraModel {
         if old.controls != next.controls {
             mirrorHaptics()
         }
+        // Storage readings run while VIDEO shows, and its time left follows the format and the sound at once.
+        if old.mode != next.mode {
+            watchStorage()
+        } else if next.mode == .video, old.video != next.video {
+            updateTimeLeft()
+        }
         if old.appearance != next.appearance || old.accessibility != next.accessibility {
             mirrorLook()
         }
@@ -2639,6 +2821,9 @@ final class CameraModel {
     }
 
     private func reapply(from old: CameraSettings, to new: CameraSettings) {
+        // All lenses follows its switch and the mode: on in PHOTO, off anywhere else. On the way back from VIDEO it
+        // waits for the photo session (modeDidChange).
+        if old.mode != .video { syncAllLenses() }
         // Another mode or scene frames anew, and the magnifier turned off in Settings or Depth turned on leaves
         // nothing to offer it with. Told to the backend before the requests these settings send.
         if isMagnified, old.mode != new.mode || old.longExposure.scene != new.longExposure.scene || !magnifierOffered {
@@ -2745,6 +2930,8 @@ final class CameraModel {
             Task {
                 await backend.configureForPhoto()
                 applyAll()
+                // The combined camera runs only in a photo session, so All lenses waits for this one.
+                syncAllLenses()
             }
         } else {
             applyAll()
@@ -2825,7 +3012,8 @@ final class CameraModel {
         let context = cameraControlContext
         let night = nightControlChoice
         let whiteBalance = effectiveWhiteBalance
-        let lensButtons = backLensPresets
+        // The lens buttons on screen: All lenses has one for each lens it takes a photo with, and no crops.
+        let lensButtons = allLensesActive ? allLensesButtons : backLensPresets
         let state = CameraControlState(
             items: items,
             shutterStops: cameraControlShutterStops,
@@ -2865,6 +3053,9 @@ final class CameraModel {
     /// where this camera's photos can fire one, as for the top bar's flash (the selfie camera's screen flash counts).
     private func cameraControlWorks(_ item: CameraControlItem, in context: CameraControlContext) -> Bool {
         item.isActive(in: context) && (item != .flash || capabilities.hasFlash)
+            // All lenses frames with its lens buttons and runs on auto, so the system's zoom slider and the values it
+            // leaves to the camera rest while it runs.
+            && !(allLensesActive && item.restsWithAllLenses)
     }
 
     /// What the camera is doing, as the Camera Control's rule for which controls work reads it
@@ -3113,6 +3304,8 @@ final class CameraModel {
     /// Focus as the camera runs it: the person's own setting, else the scene's (stars and fireworks sit at
     /// infinity), else autofocus.
     var effectiveFocus: FocusSetting {
+        // All lenses runs on auto.
+        if allLensesActive { return .auto }
         if settings.focus.lensPosition != nil { return settings.focus }
         if sceneRecipe?.focusAtInfinity == true, capabilities.supportsManualFocus {
             // The far end of the lens travel. Past the hyperfocal distance of a phone lens, so the sky is sharp.
@@ -3123,6 +3316,8 @@ final class CameraModel {
 
     /// White balance as the camera runs it: the person's own setting, else the scene's fixed temperature, else auto.
     var effectiveWhiteBalance: WhiteBalanceSetting {
+        // All lenses runs on auto.
+        if allLensesActive { return .auto }
         if !settings.whiteBalance.isAuto { return settings.whiteBalance }
         if let kelvin = sceneRecipe?.kelvin, capabilities.supportsCustomWhiteBalance {
             return .kelvin(kelvin, tint: 0)
@@ -3169,6 +3364,11 @@ final class CameraModel {
         // on the lens it leaves, and a zoom out names the wider lens while the device is still on the longer one.
         // releaseZoomTarget brings this back in step, while the target still shows.
         guard force || zoomTarget == nil else { return }
+        if allLensesActive {
+            // Every lens is lit, and the larger button is the one whose framing the preview shows.
+            setActivePreset(allLensesFraming?.preset.id)
+            return
+        }
         if isMacro {
             // Macro lasts while the ultra wide camera is the one in use or on its way.
             let heading = pendingPreset?.lensID ?? settings.lensID
@@ -3202,7 +3402,9 @@ final class CameraModel {
         let now = Date()
         var changed = false
         // The magnifier's zoom is the device's, not a slider's move; the readings report the photo's zoom then anyway.
+        // All lenses' combined camera zooms to a framing of its own, which the settings' lens and zoom never take.
         if !lensSwitchInFlight, !activity.isBusy, !isMagnified, now.timeIntervalSince(lastZoomCommand) > 1,
+           !allLensesActive,
            readings.zoomFactor.isFinite, readings.zoomFactor > 0, abs(readings.zoomFactor - settings.zoom) > 0.01 {
             // The factor belongs to the lens the camera runs, which the saved lens has to name with it.
             if let running = backend.activeLensID, settings.lensID != running { settings.lensID = running }
@@ -3253,7 +3455,8 @@ final class CameraModel {
             try? await Task.sleep(nanoseconds: 600_000_000)
             guard !Task.isCancelled, let self, !self.lensSwitchInFlight, !self.activity.isBusy else { return }
             // A zoom request ends the magnifier in the backend, and this one is only a resend of the zoom in force.
-            if generation == self.zoomRequestGeneration, !self.isMagnified {
+            // All lenses' framing is no zoom of the settings'.
+            if generation == self.zoomRequestGeneration, !self.isMagnified, !self.allLensesActive {
                 self.lastZoomCommand = Date()
                 self.backend.setZoomFactor(self.settings.zoom, rampRate: nil)
             }
@@ -3262,6 +3465,8 @@ final class CameraModel {
     }
 
     private func dialAvailable(_ dial: DialKind, in mode: CaptureMode) -> Bool {
+        // All lenses runs on auto and frames with its lens buttons: only exposure compensation is left to set.
+        if allLensesActive, mode == .photo, dial != .bias { return false }
         switch dial {
         case .aperture: return capabilities.supportsVariableAperture
         // NIGHT's shutter dial sets a duration, which every phone has.
@@ -3522,6 +3727,111 @@ final class CameraModel {
         lensPresets.first(where: { $0.id == activePresetID })
     }
 
+    // MARK: All lenses
+
+    /// Apple's combined camera runs for All lenses: every back lens takes its photo on each press.
+    var allLensesActive: Bool { capabilities.runsAllLenses }
+
+    /// This phone has Apple's combined camera, so All lenses can be turned on.
+    var allLensesOffered: Bool { !capabilities.allLenses.isEmpty }
+
+    /// The lens buttons while All lenses runs: one for each lens it takes a photo with, at that lens's own 1x.
+    var allLensesButtons: [LensPreset] { capabilities.allLenses.map(\.preset) }
+
+    /// The lens whose framing the preview shows while All lenses runs. Only the preview: every lens takes its photo
+    /// whichever one it is.
+    @ObservationIgnored private var allLensesFramingID: String?
+    /// A move onto or off the combined camera is on its way. Observed, as the shutter rests while it lasts
+    /// (photosAllowAnotherShot) and its button reads that as it draws.
+    private var allLensesSyncing = false
+
+    /// The lens All lenses shows the framing of: the one picked last, else the main camera.
+    private var allLensesFraming: AllLensesLens? {
+        capabilities.allLenses.first { $0.preset.lensID == allLensesFramingID }
+            ?? AllLensesLens.main(of: capabilities.allLenses)
+    }
+
+    /// The display zoom the preview rests at once the camera is where the settings put it: the framing All lenses
+    /// shows while the combined camera runs, else the settings' own lens and zoom.
+    private var restingDisplayZoom: Double {
+        allLensesActive ? (allLensesFraming?.preset.displayZoom ?? 1) : settingsDisplayZoom
+    }
+
+    /// All lenses is on and can run: PHOTO, a phone that offers it, and a back lens, the saved one or `lensID`.
+    private func allLensesWanted(onLens lensID: String? = nil) -> Bool {
+        // The settings name no lens until one is picked (a fresh install, or Keep lens and zoom off). The lens that
+        // runs is the one to go by then, or All lenses would wait for a lens tap before it started.
+        guard settings.capture.allLenses, settings.mode == .photo, allLensesOffered,
+              let lens = lenses.first(where: { $0.id == (lensID ?? settings.lensID ?? backend.activeLensID) })
+        else { return false }
+        return !lens.isFront
+    }
+
+    /// Moves the camera onto Apple's combined camera when All lenses is wanted, and back to the lens the settings
+    /// name when it isn't, veiled like a lens change. Not while a swap, a shot or a photo still at the camera needs
+    /// the camera as it is: their ends call this again (switchLens, activityDidChange, photoLeftCamera).
+    private func syncAllLenses() {
+        let wanted = allLensesWanted()
+        guard wanted != allLensesActive, backendRunning, !allLensesSyncing, !lensSwitchInFlight, !activity.isBusy,
+              photosInFlight == 0, !bracketInProgress else { return }
+        if wanted {
+            // Macro stays behind, as it does for VIDEO and NIGHT: the main camera's 1x is the lens to go back to.
+            if isMacro, let id = macroButtonID, let wide = backLensPresets.first(where: { $0.id == id }) {
+                isMacro = false
+                settings.lensID = wide.lensID
+                settings.zoom = wide.zoomFactor
+                scheduleSave()
+            }
+            allLensesFramingID = AllLensesLens.main(of: capabilities.allLenses)?.preset.lensID
+        }
+        // The lens to go back to, at its zoom: the saved one, or the main camera should that be no back lens.
+        let saved = lenses.first { $0.id == settings.lensID && !$0.isFront }
+        guard let home = saved.map({ LensPreset(lensID: $0.id, zoomFactor: settings.zoom,
+                                                displayZoom: settings.zoom * $0.relativeZoom) })
+                ?? AllLensesLens.main(of: capabilities.allLenses)?.preset else { return }
+        allLensesSyncing = true
+        lensSwitchInFlight = true
+        setSwitchingLensVisibly(true)
+        // The locked point and exposure belong to the camera being left, and the magnifier to its frame.
+        releaseLock()
+        setMagnified(false)
+        clearZoomTarget(resync: false)
+        lastZoomCommand = Date()
+        Task {
+            let done = await backend.setAllLenses(wanted, lens: home)
+            allLensesSyncing = false
+            lensSwitchInFlight = false
+            setSwitchingLensVisibly(false)
+            lastZoomCommand = Date()
+            if wanted, !done {
+                // Phones offer All lenses by their combined camera; whether it gives a photo from each lens is only
+                // known once it runs. The switch goes off, so the next press takes the one photo it shows.
+                updateSettings { $0.capture.allLenses = false }
+                showToast("All lenses isn't available here.", symbol: "exclamationmark.triangle")
+            }
+            refreshLenses()
+            requestedDisplayZoom = restingDisplayZoom
+            // Peaking follows the focus the camera runs, which All lenses holds on auto.
+            applyAnalysis()
+            applyCameraControls()
+            // The switch or the mode changed while this was on its way. Only then: a camera that refused to move stays
+            // as it is until something else asks.
+            if allLensesWanted() != wanted { syncAllLenses() }
+            replayParkedLensChange()
+        }
+    }
+
+    /// All lenses: glides the preview to what `lens` takes. The photos stay as they are, one from every lens.
+    private func showAllLensesFraming(_ lens: AllLensesLens) {
+        let from = requestedDisplayZoom
+        let to = lens.preset.displayZoom
+        allLensesFramingID = lens.preset.lensID
+        updateActivePreset(force: true)
+        requestedDisplayZoom = to
+        lastZoomCommand = Date()
+        backend.setZoomFactor(lens.framingZoom, rampRate: reducesMotion ? nil : ZoomMath.rampRate(from: from, to: to))
+    }
+
     // MARK: Macro and close subjects
 
     /// Macro is on: the ultra wide camera framing like 1x. It focuses far closer than the main camera, which is how
@@ -3553,9 +3863,10 @@ final class CameraModel {
         macroAvailable && Self.offersMacro(settings.mode)
     }
 
-    /// Macro on: the ultra wide at the 1x framing. Off: back to the main camera's 1x.
+    /// Macro on: the ultra wide at the 1x framing. Off: back to the main camera's 1x. All lenses runs on auto with
+    /// every lens at once, so its macro button rests.
     func toggleMacro() {
-        guard !activity.isBusy, macroOffered else { return }
+        guard !activity.isBusy, macroOffered, !allLensesActive else { return }
         if isMacro {
             if let id = macroButtonID, let wide = backLensPresets.first(where: { $0.id == id }) { select(wide) }
             return
@@ -3582,6 +3893,8 @@ final class CameraModel {
     private func checkCloseSubject(_ readings: LiveReadings) {
         guard activity == .idle, zoomTarget == nil, !lensSwitchInFlight, effectiveFocus.lensPosition == nil,
               settings.mode != .video || activity != .recording,
+              // All lenses takes the close subject with every lens, the main camera among them.
+              !allLensesActive,
               let lens = activeLens, lens.kind == .telephoto,
               !readings.isAdjustingFocus, readings.lensPosition <= 0.02,
               let wide = lenses.first(where: { $0.kind == .wide && !$0.isFront }) else {
@@ -3975,6 +4288,8 @@ extension CameraModel: CameraBackendDelegate {
         refreshSteadyStatus()
         // Another lens can cap the processing a photo asks for.
         preparePhotos()
+        // The format VIDEO records, and with it the time left, follows what this lens has.
+        if settings.mode == .video { updateTimeLeft() }
     }
 
     func cameraBackend(_ backend: CameraBackend, didUpdateReadings readings: LiveReadings) {
@@ -4035,6 +4350,13 @@ extension CameraModel: CameraBackendDelegate {
         recordingDuration = duration
     }
 
+    func cameraBackendRecordingDidStop(_ backend: CameraBackend, storageFull: Bool) {
+        // Saved and shown as after a tap on the shutter, instead of a clock that stands still until the next one.
+        guard activity == .recording else { return }
+        recordingStoppedFull = storageFull
+        stopRecording()
+    }
+
     func cameraBackend(_ backend: CameraBackend, didReceiveControl change: CameraControlChange) {
         applyingControlChange = true
         defer { applyingControlChange = false }
@@ -4077,7 +4399,8 @@ extension CameraModel: CameraBackendDelegate {
             }
         case .mode(let mode): selectCarouselMode(mode)
         case .lens(let index):
-            let presets = backLensPresets
+            // The same buttons the picker was given (applyCameraControls).
+            let presets = allLensesActive ? allLensesButtons : backLensPresets
             guard presets.indices.contains(index) else { break }
             if activity == .recording {
                 // A movie keeps its lens, so the pick zooms the recording lens to that value, as the lens buttons do.
@@ -4174,6 +4497,20 @@ extension CameraModel: CameraBackendDelegate {
             wakeScreen()
         }
         refreshSteadyStatus()
+    }
+}
+
+// MARK: - All lenses and the Camera Control
+
+extension CameraControlItem {
+    /// All lenses runs on auto and frames with its lens buttons, so these rest while it runs: the system's zoom
+    /// slider and the values it leaves to the camera. The overlay keeps them, dimmed, as it does in a mode they have
+    /// nothing to do in, and the Camera Control page in Settings says why.
+    var restsWithAllLenses: Bool {
+        switch self {
+        case .zoom, .shutter, .iso, .aperture, .whiteBalance, .tint, .focus: return true
+        case .lens, .exposureBias, .nightDuration, .nightScene, .timer, .flash, .histogram, .mode: return false
+        }
     }
 }
 

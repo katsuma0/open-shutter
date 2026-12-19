@@ -41,6 +41,22 @@ struct LensPreset: Identifiable, Hashable, Sendable {
     var selectedLabel: String { LensMath.zoomLabel(displayZoom, selected: true) }
 }
 
+/// All lenses: one of the back lenses Apple's combined camera takes a photo with on every press.
+struct AllLensesLens: Equatable, Sendable {
+    /// The lens as its own button shows it: the physical lens at its zoom 1.
+    var preset: LensPreset
+    /// The combined camera's zoom at which the preview shows what this lens takes.
+    var framingZoom: Double
+
+    /// "4×", as the lens buttons and the gallery name the lens.
+    var label: String { preset.selectedLabel }
+
+    /// The main camera, 1x: the framing All lenses opens on, and the photo the thumbnail shows.
+    static func main(of lenses: [AllLensesLens]) -> AllLensesLens? {
+        lenses.first { abs($0.preset.displayZoom - 1) < 0.01 } ?? lenses.first
+    }
+}
+
 struct PixelSize: Hashable, Sendable, Comparable {
     var width: Int
     var height: Int
@@ -126,6 +142,11 @@ struct CameraCapabilities: Equatable, Sendable {
     var maxCameraControls: Int = 0
     /// What VIDEO records on this lens; nil outside video mode.
     var activeVideo: ActiveVideoFormat? = nil
+    /// All lenses: the back lenses one press takes a photo with, widest first, the same on every camera so Settings
+    /// knows without a switch. Empty on phones without Apple's combined camera, which never offer it.
+    var allLenses: [AllLensesLens] = []
+    /// The combined camera runs for All lenses: the preview shows one lens's framing, and a press takes them all.
+    var runsAllLenses = false
 
     /// Shown before the first real capabilities arrive. Ranges match a typical recent iPhone main camera,
     /// so dials have something sensible to draw for a split second.
@@ -175,6 +196,20 @@ struct CameraCapabilities: Equatable, Sendable {
         stabilizationModes: [.off, .standard],
         colorModes: [.sdr]
     )
+}
+
+extension CameraCapabilities {
+    /// All lenses runs on auto. Apple's combined camera takes no shutter speed, ISO, aperture, focus distance or white
+    /// balance gains of its own, so the controls for them stay away while it runs.
+    mutating func restrictToAllLenses() {
+        runsAllLenses = true
+        supportsCustomExposure = false
+        supportsVariableAperture = false
+        apertureStops = []
+        nativePriority = .none
+        supportsManualFocus = false
+        supportsCustomWhiteBalance = false
+    }
 }
 
 /// The video format a backend set up. A lens that can't record the saved settings records the nearest format it
@@ -365,6 +400,25 @@ struct PhotoRequest: Sendable {
     var bracketBase: ExposureValues?
     /// What the model knew at the press, for the photo's metadata.
     var shot: ShotContext? = nil
+    /// All lenses: a photo from every back lens, each saved on its own. Only taken while the combined camera runs;
+    /// anywhere else the press takes its one photo.
+    var allLenses = false
+}
+
+extension PhotoRequest {
+    /// All lenses: a plain photo from every lens. The combined camera's photos come without RAW, Live Photo, depth,
+    /// constant color or a bracket, so the request asks for none of them, and RAW alone becomes HEIF.
+    mutating func takeWithAllLenses() {
+        allLenses = true
+        rawFormat = .none
+        if processedFormat == .none { processedFormat = .heif }
+        livePhoto = false
+        depth = false
+        constantColor = false
+        bracket = .off
+        shot?.livePhoto = false
+        shot?.bracket = nil
+    }
 }
 
 /// What the camera says about a photo before its results, which only come once every file is cropped and saved.
@@ -425,6 +479,22 @@ struct VideoRequest: Sendable {
     var shot: ShotContext? = nil
 }
 
+/// Free space where movies are written, and how far the recording in progress has got, for the time left.
+struct StorageStatus: Equatable, Sendable {
+    /// Bytes free for something the person asked for, which counts what iOS can clear by itself to make room. nil
+    /// when the volume didn't say.
+    var freeBytes: Int64?
+    /// What the recording in progress has written so far; zero while nothing records.
+    var recordedBytes: Int64 = 0
+    var recordedSeconds: Double = 0
+
+    /// A file system call that can take a moment, so it runs off the main actor and off the session queue.
+    static func freeBytes(at directory: URL) -> Int64? {
+        let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
+    }
+}
+
 struct CaptureResult: @unchecked Sendable, Identifiable {
     enum Kind: String, Sendable {
         case photo, raw, bracket, stack, video
@@ -441,6 +511,10 @@ struct CaptureResult: @unchecked Sendable, Identifiable {
     var summary: String
     var date: Date
     var savedToLibrary: Bool
+    /// All lenses: the press this photo came from, the same on every lens's photo of it. nil for any other capture.
+    var lensSet: String? = nil
+    /// All lenses: the lens that took this photo, as its button names it ("4×").
+    var lens: String? = nil
 }
 
 enum CameraError: LocalizedError, Equatable {

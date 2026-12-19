@@ -687,7 +687,8 @@ extension RecordedShot {
 
     private static let photoFields: Set<ShotXMP.Field> = [
         .version, .lens, .lensName, .zoom, .zoomFactor, .aspect, .processing, .flash, .livePhoto, .bracket,
-        .bracketIndex, .bracketCount, .bracketStep, .bracketValue, .bracketGroup, .osVersion, .simulated,
+        .bracketIndex, .bracketCount, .bracketStep, .bracketValue, .bracketGroup, .lensSet, .lensSetLens, .osVersion,
+        .simulated,
     ]
 
     private static let stackFields: Set<ShotXMP.Field> = [

@@ -62,7 +62,8 @@ private struct AutoExposureTiles: View {
                                    selection: exposure.apertureRateLimit,
                                    title: { ratio in Self.speedTitle(ratio, among: speeds) },
                                    tone: exposure.apertureRateLimit == nil ? .auto : .set,
-                                   isEnabled: caps.supportsVariableAperture, reason: TileReason.fromIOS27) { ratio in
+                                   isEnabled: caps.supportsVariableAperture,
+                                   reason: Self.apertureSpeedReason(allLenses: model.allLensesActive)) { ratio in
                     model.updateSettings { $0.exposure.apertureRateLimit = ratio }
                 }
             }
@@ -85,6 +86,15 @@ private struct AutoExposureTiles: View {
     private static func speedTitle(_ ratio: Double?, among speeds: [(ratio: Double, title: String)]) -> String {
         guard let ratio else { return "Auto" }
         return speeds.first(where: { $0.ratio == ratio })?.title ?? String(format: "%.2f\u{00D7}", ratio)
+    }
+
+    /// Why Aperture speed is dimmed. The combined camera All lenses runs on takes no aperture setting, but All lenses
+    /// is named only where it is what stands in the way: a system and build that can set an iris, on an iPhone that
+    /// has one. Anywhere else the reason stays the one it gives with All lenses off.
+    private static func apertureSpeedReason(allLenses: Bool) -> String {
+        let reason = TileReason.fromIOS27
+        guard allLenses, PhoneModel.variableApertureSeen, reason == TileReason.notOnCamera else { return reason }
+        return TileReason.offWithAllLenses
     }
 
     /// Limits the current camera can expose for, plus the saved one so the strip always shows a choice.
