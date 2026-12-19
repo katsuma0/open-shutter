@@ -230,8 +230,9 @@ private struct BarLivePhoto: View {
     var body: some View {
         let capture = model.settings.capture
         // The movie goes with a HEIF or JPEG photo taken without RAW: the photo output can't record it while it
-        // delivers RAW, and PNG and TIFF are made from the photo after the shot.
-        let blocked = !capture.allowsLivePhoto
+        // delivers RAW, and PNG and TIFF are made from the photo after the shot. All lenses takes none either.
+        let allLenses = model.allLensesActive
+        let blocked = allLenses || !capture.allowsLivePhoto
         let isOn = capture.livePhoto && !blocked
         Button {
             CameraPanels.shared.close()
@@ -251,7 +252,8 @@ private struct BarLivePhoto: View {
         .opacity(blocked ? Theme.Dim.off : 1)
         .accessibilityLabel("Live Photo")
         .accessibilityValue(isOn ? "On" : "Off")
-        .accessibilityHint(blocked ? "Live Photos need HEIF or JPEG, and RAW off." : "")
+        .accessibilityHint(allLenses ? TileReason.offWithAllLenses + "."
+            : (blocked ? "Live Photos need HEIF or JPEG, and RAW off." : ""))
     }
 }
 
@@ -286,8 +288,8 @@ private struct BarTimer: View {
 }
 
 /// What the next press adds to the photo: a timer or an intervalometer, and a bracket. Video and bulb start on the
-/// press itself and stacks ignore brackets, so each shows only where it applies. A bracket the photo output can't
-/// shoot comes out as a single photo, so it shows nothing either.
+/// press itself, and stacks and All lenses ignore brackets, so each shows only where it applies. A bracket the photo
+/// output can't shoot comes out as a single photo, so it shows nothing either.
 private struct SchedulePreview {
     var schedule: CaptureSchedule?
     var bracket: BracketPlan?
@@ -302,7 +304,8 @@ private struct SchedulePreview {
             schedule = capture.schedule
         }
         let singlePhoto = mode == .photo || (mode == .manual && !model.shutterIsStacked)
-        guard !capture.bracket.isOff, singlePhoto else { return }
+        // All lenses takes one photo with each lens on a press, never a bracket (PhotoRequest.takeWithAllLenses).
+        guard !capture.bracket.isOff, singlePhoto, !model.allLensesActive else { return }
         // A focus bracket is centered on the manual focus distance. Under autofocus it is wherever the lens is at the
         // press, which would move this count while framing and through the bracket, so it counts around the middle.
         let frames = Self.frameCount(capture.bracket, maxBurst: model.capabilities.maxBracketCount,
@@ -439,7 +442,7 @@ private struct BarFormat: View {
 /// What the next photo saves here, as the Format button shows it.
 private struct FormatShown {
     /// The format, RAW only included. HEIF stands in wherever RAW only saves no RAW file, as the photo then saves a
-    /// HEIF alone: in a stack, at a zoom that leaves Bayer RAW out, and on a lens without RAW.
+    /// HEIF alone: in a stack, at a zoom that leaves Bayer RAW out, on a lens without RAW, and with All lenses.
     let format: PhotoFormatChoice
     /// The RAW file it saves, beside the picture or alone.
     let raw: RawFormat?
@@ -771,15 +774,16 @@ enum CameraStripChoices {
         return QuickActions.stackedPhotos(model.settings.mode) + " are saved as HEIF."
     }
 
-    /// Off, RAW and ProRAW. A kind this camera lacks dims, and in a stack the whole strip does, as a stack saves no
-    /// RAW.
+    /// Off, RAW and ProRAW. A kind this camera lacks dims, and in a stack or with All lenses the whole strip does, as
+    /// neither saves RAW.
     static func raw(_ model: CameraModel) -> CameraStripRow {
         let raw = model.settings.capture.rawFormat
         let stacked = QuickActions.isStacked(model)
+        let rests = stacked || model.allLensesActive
         let options = RawFormat.allCases.map { choice in
             CameraStripOption(id: choice.rawValue, title: choice.title,
                               hint: rawDetail(choice, stacked: stacked, model: model), isSelected: choice == raw,
-                              isEnabled: !stacked && rawSupported(choice, model.capabilities)) {
+                              isEnabled: !rests && rawSupported(choice, model.capabilities)) {
                 Haptics.tick()
                 model.setRawFormat(choice)
             }
@@ -799,6 +803,7 @@ enum CameraStripChoices {
     private static func rawDetail(_ raw: RawFormat, stacked: Bool, model: CameraModel) -> String? {
         guard raw != RawFormat.none else { return nil }
         if stacked { return QuickActions.stackedPhotos(model.settings.mode) + " have no RAW." }
+        if model.allLensesActive { return TileReason.offWithAllLenses }
         if !rawSupported(raw, model.capabilities) { return "Not on this camera" }
         // Tested on the zoom itself: rawBlockedByZoom reads the stored setting, so it only holds once RAW is on, and
         // the value has to warn before it is picked. The backends leave RAW out past a thousandth off 1.
@@ -812,6 +817,7 @@ enum CameraStripChoices {
     /// The line under the strip: why it is dimmed or what RAW can't do here, else what the RAW file in force is.
     private static func rawNote(_ raw: RawFormat, stacked: Bool, model: CameraModel) -> String? {
         if stacked { return QuickActions.stackedPhotos(model.settings.mode) + " have no RAW." }
+        if model.allLensesActive { return "All lenses saves its photos without RAW." }
         let missing = [RawFormat.bayer, .proRAW].filter { !rawSupported($0, model.capabilities) }
         if raw == .bayer, abs(model.settings.zoom - 1) > 0.001 {
             return model.isMacro
@@ -965,9 +971,10 @@ enum QuickActions {
     }
 
     /// The RAW file a single photo saves, beside its picture or alone: ProRAW on a lens without it saves RAW, a lens
-    /// without either saves none, and RAW, unlike ProRAW, is left out of zoomed photos. None in a stack.
+    /// without either saves none, and RAW, unlike ProRAW, is left out of zoomed photos. None in a stack or with All
+    /// lenses.
     static func savedRaw(_ model: CameraModel) -> RawFormat? {
-        guard !isStacked(model) else { return nil }
+        guard !isStacked(model), !model.allLensesActive else { return nil }
         let caps = model.capabilities
         let raw: RawFormat?
         switch model.settings.capture.rawFormat {

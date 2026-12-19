@@ -157,6 +157,23 @@ public struct BracketPosition: Equatable, Sendable {
     }
 }
 
+/// Where an All lenses photo sits: the press it came from, which every lens's photo of it shares, and the lens that
+/// took it.
+public struct LensSetPosition: Equatable, Sendable {
+    /// One per press, so a reader can put the set back together.
+    public var group: UUID
+    /// The lens's zoom as its button names it, relative to the back wide camera: 0.5, 1, 4.
+    public var zoom: Double
+
+    public init(group: UUID, zoom: Double) {
+        self.group = group
+        self.zoom = zoom
+    }
+
+    /// "4×", as the lens buttons label the lens.
+    public var label: String { LensMath.zoomLabel(zoom, selected: true) }
+}
+
 /// Shot `index` of `count` in an intervalometer run, 1-based.
 public struct SequencePosition: Equatable, Sendable {
     public var index: Int
@@ -320,6 +337,8 @@ public struct ShotContext: Equatable, Sendable {
     public var artist: String
     /// "Copyright" from Settings; written only when not empty.
     public var copyright: String
+    /// All lenses: which press and which lens. The camera fills it in per photo, as the lenses deliver.
+    public var lensSet: LensSetPosition?
 
     public init(mode: CaptureMode, advanced: Bool = false, scene: LongExposureScene? = nil,
                 exposureControl: ExposureControl = .auto, bias: Double = 0, aeLocked: Bool = false,
@@ -330,7 +349,8 @@ public struct ShotContext: Equatable, Sendable {
                 flash: FlashSetting? = nil, livePhoto: Bool = false, displayZoom: Double = 1,
                 timerSeconds: Double? = nil, interval: SequencePosition? = nil, bracket: BracketPosition? = nil,
                 stability: NightStability? = nil, steadyAtStart: Bool? = nil, locationTagsOn: Bool = false,
-                location: GeoTag? = nil, video: VideoSettings? = nil, artist: String = "", copyright: String = "") {
+                location: GeoTag? = nil, video: VideoSettings? = nil, artist: String = "", copyright: String = "",
+                lensSet: LensSetPosition? = nil) {
         self.mode = mode
         self.advanced = advanced
         self.scene = scene
@@ -362,6 +382,7 @@ public struct ShotContext: Equatable, Sendable {
         self.video = video
         self.artist = artist
         self.copyright = copyright
+        self.lensSet = lensSet
     }
 
     /// The location gate, in one place: the fix only while location tags are on, and only a fix on the globe.

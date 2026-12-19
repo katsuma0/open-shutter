@@ -13,6 +13,8 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
 
     /// What the file says about the shot; each photo of a bracket fills in its own place in it.
     private let shot: RecordedShot
+    /// All lenses: the lenses the press takes a photo with, so each photo the output delivers says which lens took it.
+    private let lensSet: LensSetPlan?
     private let willCapture: @MainActor () -> Void
     private let progress: @MainActor (PhotoProgress) -> Void
     private let completion: @MainActor (Result<[CaptureResult], Error>) -> Void
@@ -34,15 +36,17 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
 
     /// - Parameters:
     ///   - shot: the shot's context, the phone and the lens at its zoom, for every file's metadata.
+    ///   - lensSet: All lenses: the lenses whose photos this press delivers, one each.
     ///   - willCapture: called on the main actor at the moment of exposure (flash + haptic).
     ///   - progress: called on the main actor with the first picture, and once the output has delivered everything.
     ///   - completion: called once, on the main actor, after everything is saved or failed.
-    init(request: PhotoRequest, shot: RecordedShot,
+    init(request: PhotoRequest, shot: RecordedShot, lensSet: LensSetPlan? = nil,
          willCapture: @escaping @MainActor () -> Void,
          progress: @escaping @MainActor (PhotoProgress) -> Void,
          completion: @escaping @MainActor (Result<[CaptureResult], Error>) -> Void) {
         self.request = request
         self.shot = shot
+        self.lensSet = lensSet
         self.willCapture = willCapture
         self.progress = progress
         self.completion = completion
@@ -64,6 +68,15 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         let depth = options.depth && output.isDepthDataDeliverySupported
             && depthAllowsZoom(device: device, zoomRange: capabilities.zoomRange)
         if output.isDepthDataDeliveryEnabled != depth { output.isDepthDataDeliveryEnabled = depth }
+
+        // All lenses: the combined camera runs for a photo from each lens. That pipeline changes which of the later
+        // features the output supports, so it is settled before them. It stays off on every other camera, the
+        // TrueDepth one included, which is virtual too.
+        let constituents = capabilities.runsAllLenses && device?.isVirtualDevice == true
+            && output.isVirtualDeviceConstituentPhotoDeliverySupported
+        if output.isVirtualDeviceConstituentPhotoDeliveryEnabled != constituents {
+            output.isVirtualDeviceConstituentPhotoDeliveryEnabled = constituents
+        }
 
         // A Live Photo movie can't accompany a RAW shot (ProRAW refuses it outright), so the pipeline
         // isn't prepared for movies while RAW is on. PNG and TIFF have none either; DeviceOptions leaves
@@ -261,7 +274,9 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         }
         // The camera's own TIFF model is the phone's name as Apple writes it, which stacks and movies borrow.
         DeviceIdentityResolver.shared.learn(photoMetadata: photo.metadata)
-        let metadata = additions(for: photo)
+        // All lenses: the output delivers one photo per lens, each naming the lens it came from.
+        let member = lensSet?.member(deviceType: photo.sourceDeviceType?.rawValue)
+        let metadata = additions(for: photo, member: member)
         // Flattening now, rather than holding the AVCapturePhoto, lets the output recycle its buffers
         // before the next shot.
         var flattened = photo.fileDataRepresentation(with: ShotMetadataCustomizer(additions: metadata))
@@ -275,11 +290,14 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
             return
         }
         let captured = CapturedPhoto(data: data, isRaw: photo.isRawPhoto, sequence: photo.sequenceCount,
-                                     facts: ExposureFacts(photo), metadata: metadata)
+                                     lens: member?.deviceType, facts: ExposureFacts(photo), metadata: metadata)
         // The processed photo shows the shot as it is saved. A DNG's own preview stands in only for RAW alone. A
-        // bracket's thumbnail ends on its last frame, the newest result, so that frame stands in for it.
+        // bracket's thumbnail ends on its last frame, the newest result, so that frame stands in for it, and All lenses
+        // on the main camera's photo, its newest result.
         let lastFrame = photo.sequenceCount == 0 || photo.sequenceCount == shot.record.context.bracket?.count
-        let standsForShot = lastFrame && (!photo.isRawPhoto || photo.resolvedSettings.photoDimensions.width <= 0)
+        let mainLens = lensSet.map { member?.deviceType == $0.mainDeviceType } ?? true
+        let standsForShot = lastFrame && mainLens
+            && (!photo.isRawPhoto || photo.resolvedSettings.photoDimensions.width <= 0)
         let previewDate = lock.withLock { () -> Date? in
             photos.append(captured)
             guard standsForShot, !sentPreview else { return nil }
@@ -287,17 +305,16 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
             return shutterDate ?? Date()
         }
         if let previewDate {
-            sendPreview(of: captured, date: previewDate)
+            sendPreview(of: captured, date: previewDate, lens: member?.lens ?? shot.record.lens)
         }
     }
 
     /// Hands the thumbnail its picture now, from the preview embedded in the file, rather than after the crop and the
     /// save, which take a second or more at 48 MP. Read on another queue: this one also delivers the next shot's
     /// callbacks, its shutter among them.
-    private func sendPreview(of photo: CapturedPhoto, date: Date) {
+    private func sendPreview(of photo: CapturedPhoto, date: Date, lens: LensRecord) {
         // A DNG is saved whole (prepareAssets), so its preview isn't cut either.
         let aspect = photo.isRaw ? AspectRatio.fourThree : request.aspect
-        let lens = shot.record.lens
         let progress = self.progress
         DispatchQueue.global(qos: .userInitiated).async {
             guard let image = MediaWriter.preview(of: photo.data, aspect: aspect) else { return }
@@ -331,6 +348,7 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         guard let batch else { return }
         let request = self.request
         let shot = self.shot
+        let lensSet = self.lensSet
         let completion = self.completion
         let backgroundTime = self.backgroundTime
         // The session is free from here on: what is left works on the data alone.
@@ -343,13 +361,13 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
             // Neither task throws or returns early, even if cancelled, so a queued photo can't lose its completion.
             let crop = Task.detached(priority: .userInitiated) { () -> [PreparedAsset] in
                 await previousCrop?.value
-                return Self.prepareAssets(batch, request: request)
+                return Self.prepareAssets(batch, request: request, lensSet: lensSet)
             }
             Self.lastCrop = Task.detached(priority: .userInitiated) { _ = await crop.value }
             Self.lastSave = Task.detached(priority: .userInitiated) {
                 let assets = await crop.value
                 await previousSave?.value
-                let result = await Self.saveAssets(assets, of: batch, shot: shot)
+                let result = await Self.saveAssets(assets, of: batch, shot: shot, lensSet: lensSet)
                 await MainActor.run {
                     completion(result)
                     backgroundTime.end()
@@ -377,12 +395,20 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
     }
 
     /// The shot's additions for this photo: when it was taken and, in an exposure bracket, which frame it is and
-    /// how far it sits from the metered exposure (frames come center first, as the offsets do).
-    private func additions(for photo: AVCapturePhoto) -> ImageMetadata {
+    /// how far it sits from the metered exposure (frames come center first, as the offsets do). All lenses: which lens
+    /// took it, at that lens's own framing, and the press it shares with the other lenses' photos.
+    private func additions(for photo: AVCapturePhoto, member: LensSetPlan.Member?) -> ImageMetadata {
         var shot = self.shot
         if let date = lock.withLock({ shutterDate }) {
             shot.record.date = date
             shot.record.writtenDate = date
+        }
+        if let lensSet {
+            if let member {
+                shot.record.lens = member.lens
+                shot.record.context.displayZoom = member.zoom
+            }
+            shot.record.context.lensSet = LensSetPosition(group: lensSet.group, zoom: member?.zoom ?? 0)
         }
         if photo.sequenceCount > 0, var bracket = shot.record.context.bracket, bracket.kind == .exposure {
             let offsets = request.bracket.exposureOffsets()
@@ -411,14 +437,16 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
         var facts: ExposureFacts
         /// A DNG came with the frame, beside the processed photo or alone.
         var hasRaw: Bool
+        /// All lenses: the device type of the lens that took it.
+        var lens: String?
     }
 
-    /// Crops every asset of the batch. One asset per bracket frame; a RAW and a processed photo of the same frame
-    /// become one asset with the DNG as its alternate resource.
-    private static func prepareAssets(_ batch: Batch, request: PhotoRequest) -> [PreparedAsset] {
+    /// Crops every asset of the batch. One asset per bracket frame, and per lens for All lenses; a RAW and a processed
+    /// photo of the same frame become one asset with the DNG as its alternate resource.
+    private static func prepareAssets(_ batch: Batch, request: PhotoRequest, lensSet: LensSetPlan?) -> [PreparedAsset] {
         let isBracket = batch.isBracket
         var assets: [PreparedAsset] = []
-        for (processed, raw) in pairedAssets(batch.photos) {
+        for (processed, raw) in lensGroups(batch.photos, lensSet: lensSet).flatMap(pairedAssets) {
             let primary: EncodedImage
             if let processed {
                 primary = prepare(processed.data, request: request)
@@ -432,14 +460,28 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
                                         raw: processed == nil ? nil : raw?.data,
                                         movie: !isBracket && processed != nil ? batch.movie : nil,
                                         facts: (processed?.facts ?? ExposureFacts()).filled(from: raw?.facts),
-                                        hasRaw: raw != nil))
+                                        hasRaw: raw != nil, lens: processed?.lens ?? raw?.lens))
         }
         return assets
     }
 
+    /// The photos in groups that pair only among themselves: all of them for a press on one lens, or each lens's own
+    /// for All lenses. The lenses keep their order, with the main camera's photo last, so it is the newest result.
+    private static func lensGroups(_ photos: [CapturedPhoto], lensSet: LensSetPlan?) -> [[CapturedPhoto]] {
+        guard let lensSet else { return [photos] }
+        let byLens = Dictionary(grouping: photos, by: \.lens)
+        let others = lensSet.members.map(\.deviceType).filter { $0 != lensSet.mainDeviceType }
+        // A photo that named no lens of the set goes first, so it never takes the main camera's place.
+        var groups: [[CapturedPhoto]] = byLens[String?.none].map { [$0] } ?? []
+        for lens in others + [lensSet.mainDeviceType] {
+            if let group = byLens[lens] { groups.append(group) }
+        }
+        return groups
+    }
+
     /// Saves and summarizes the batch's prepared assets.
-    private static func saveAssets(_ assets: [PreparedAsset], of batch: Batch,
-                                   shot: RecordedShot) async -> Result<[CaptureResult], Error> {
+    private static func saveAssets(_ assets: [PreparedAsset], of batch: Batch, shot: RecordedShot,
+                                   lensSet: LensSetPlan?) async -> Result<[CaptureResult], Error> {
         defer {
             // Photos moves the movie on success; anything still there belongs to a failed save.
             if let movie = batch.movie { try? FileManager.default.removeItem(at: movie) }
@@ -452,18 +494,24 @@ final class PhotoCaptureCoordinator: NSObject, AVCapturePhotoCaptureDelegate {
             let outcome = await save(primary, additions: asset.additions, raw: asset.raw, movie: asset.movie,
                                      location: shot.assetLocation, date: batch.date)
             // The EXIF focal length wins when present because it includes zoom; the lens at its zoom covers the rest.
-            let lens = shot.record.lens
+            let member = lensSet?.member(deviceType: asset.lens)
+            let lens = member?.lens ?? shot.record.lens
             let line = summary(asset.facts, fallbackFocalLength: lens.equivalentFocalLength * lens.zoomFactor)
+            // All lenses: the press, and the lens as its button names it, so the gallery can offer Keep.
+            let setID = lensSet?.group.uuidString
+            let lensLabel = lensSet.flatMap { set in member.map { LensSetPosition(group: set.group, zoom: $0.zoom).label } }
             if let separate = outcome.separateRaw {
                 // Listed before the photo, so the photo stays the newest result: the one the review opens on.
                 results.append(CaptureResult(kind: isBracket ? .bracket : .raw, assetIdentifier: separate.identifier,
                                              thumbnail: separate.thumbnail ?? primary.thumbnail, summary: line,
-                                             date: batch.date, savedToLibrary: separate.saved))
+                                             date: batch.date, savedToLibrary: separate.saved,
+                                             lensSet: setID, lens: lensLabel))
             }
             let keptRaw = asset.hasRaw && outcome.separateRaw == nil
             let kind: CaptureResult.Kind = isBracket ? .bracket : (keptRaw ? .raw : .photo)
             results.append(CaptureResult(kind: kind, assetIdentifier: outcome.identifier, thumbnail: primary.thumbnail,
-                                         summary: line, date: batch.date, savedToLibrary: outcome.saved))
+                                         summary: line, date: batch.date, savedToLibrary: outcome.saved,
+                                         lensSet: setID, lens: lensLabel))
         }
 
         guard !results.isEmpty else {
@@ -833,12 +881,37 @@ private final class BackgroundTime: @unchecked Sendable {
     }
 }
 
+/// All lenses: the lenses one press takes a photo with, and the press they share.
+struct LensSetPlan: Sendable {
+    struct Member: Sendable {
+        /// AVCaptureDevice.DeviceType's raw value, which the lens's photo names as its source.
+        var deviceType: String
+        /// The lens at its own zoom 1, for the photo's metadata.
+        var lens: LensRecord
+        /// Zoom relative to the back wide camera, as the lens's button names it.
+        var zoom: Double
+    }
+
+    /// One per press, the same in every lens's photo of it.
+    var group: UUID
+    var members: [Member]
+    /// The main camera's lens, whose photo stands for the press on the thumbnail.
+    var mainDeviceType: String
+
+    func member(deviceType: String?) -> Member? {
+        guard let deviceType else { return nil }
+        return members.first { $0.deviceType == deviceType }
+    }
+}
+
 /// One flattened photo from the output, with the exposure it was taken at.
 private struct CapturedPhoto: Sendable {
     var data: Data
     var isRaw: Bool
     /// 1-based bracket position, 0 for a single shot.
     var sequence: Int
+    /// All lenses: the device type of the lens that took it. Photos pair by lens as well as by sequence.
+    var lens: String?
     var facts: ExposureFacts
     /// What the file adds to the camera's metadata, its XMP among it.
     var metadata: ImageMetadata

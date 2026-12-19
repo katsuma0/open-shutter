@@ -31,11 +31,13 @@ struct CameraControlItemsView: View {
         let caps = model.capabilities
         let limit = Self.limit(caps)
         let manualShutter = model.allowsManualShutter
+        let allLenses = model.allLensesActive
 
         List {
             Section {
                 ForEach(chosen) { item in
-                    ControlItemLabel(item: item, note: Self.note(for: item, caps: caps, manualShutter: manualShutter))
+                    ControlItemLabel(item: item, note: Self.note(for: item, caps: caps, manualShutter: manualShutter,
+                                                                 allLenses: allLenses))
                 }
                 .onMove { source, destination in
                     model.updateSettings { $0.controls.cameraControlItems.move(fromOffsets: source, toOffset: destination) }
@@ -54,7 +56,7 @@ struct CameraControlItemsView: View {
             if !others.isEmpty {
                 Section {
                     ForEach(others) { item in
-                        let note = Self.note(for: item, caps: caps, manualShutter: manualShutter)
+                        let note = Self.note(for: item, caps: caps, manualShutter: manualShutter, allLenses: allLenses)
                         Button {
                             add(item, limit: limit)
                         } label: {
@@ -124,10 +126,17 @@ struct CameraControlItemsView: View {
 
     /// Where the control works, or why it won't show. The camera checks match what the Camera Control bridge leaves
     /// out, and the modes match CameraControlItem.isActive(in:), which sets what the overlay lets through.
-    private static func note(for item: CameraControlItem, caps: CameraCapabilities, manualShutter: Bool) -> String? {
+    private static func note(for item: CameraControlItem, caps: CameraCapabilities, manualShutter: Bool,
+                             allLenses: Bool) -> String? {
         let missing = "Not on this camera"
         // MANUAL's values: a pick in PHOTO leads to MANUAL, as the chips do, and NIGHT keeps them to Manual night.
         let setByHand = "Photo, Manual, Video and Manual night"
+        // While All lenses runs, the camera's capabilities lack what it leaves to auto, which would read as missing
+        // from the phone. A phone without manual shutter speeds or an iris still says that first.
+        if allLenses, item.restsWithAllLenses, item != .shutter || manualShutter,
+           item != .aperture || PhoneModel.variableApertureSeen {
+            return TileReason.offWithAllLenses
+        }
         switch item {
         case .zoom:
             return caps.zoomRange.upperBound > caps.zoomRange.lowerBound ? "Within the current lens" : missing

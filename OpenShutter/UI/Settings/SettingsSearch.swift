@@ -140,6 +140,7 @@ extension SettingsSearchEntry {
         tile(.mirrorFront, "Mirror front camera", ["selfie", "flip"]),
         tile(.silentShutter, "Silent shutter", ["sound", "mute", "quiet"], requirement: .silentShutter),
         tile(.fasterShooting, "Prioritize faster shooting", ["speed", "burst"]),
+        tile(.allLenses, "All lenses", ["every lens", "three lenses", "multi", "pick later"]),
         tile(.location, "Location tags", ["GPS", "place", "where"]),
         page(.photoDetails, "Name and copyright", ["your name", "artist", "author", "metadata", "credit"]),
 

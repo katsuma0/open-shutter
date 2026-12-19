@@ -52,6 +52,30 @@ public enum LensMath {
         "\(saturatingInt(mm.isFinite && mm > 0 ? mm : 0)) mm"
     }
 
+    /// All lenses: the zoom of Apple's combined camera at which each of its lenses frames as its own 1x, widest lens
+    /// first. The widest frames at 1, and each one after it at the factor where the combined camera hands over to it,
+    /// which `switchOver` lists in the same order, one fewer than the lenses. When those factors are missing or make
+    /// no sense (not one per handover, below 1, or not rising), each lens's zoom relative to the widest stands in,
+    /// which is the same framing by the lenses' focal lengths; a lens of unknown zoom then frames as the widest.
+    /// Empty without lenses.
+    public static func combinedFramingZooms(switchOver: [Double], relativeZooms: [Double]) -> [Double] {
+        guard !relativeZooms.isEmpty else { return [] }
+        var usable = switchOver.count == relativeZooms.count - 1
+        var previous = 1.0
+        for factor in switchOver where usable {
+            usable = factor.isFinite && factor > previous
+            previous = factor
+        }
+        if usable { return [1] + switchOver }
+        guard let widest = relativeZooms.filter({ $0.isFinite && $0 > 0 }).min() else {
+            return relativeZooms.map { _ in 1 }
+        }
+        return relativeZooms.map { zoom in
+            guard zoom.isFinite, zoom > 0 else { return 1 }
+            return Swift.max(zoom / widest, 1)
+        }
+    }
+
     // MARK: - Helpers
 
     private static func landscapeAspect(_ aspect: Double) -> Double {

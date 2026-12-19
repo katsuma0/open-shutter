@@ -141,6 +141,8 @@ public enum ShotXMP {
         case bracketStep = "BracketStep"
         case bracketValue = "BracketValue"
         case bracketGroup = "BracketGroup"
+        case lensSet = "LensSet"
+        case lensSetLens = "LensSetLens"
         case blend = "Blend"
         case frameSeconds = "FrameSeconds"
         case frameCount = "FrameCount"
@@ -623,6 +625,13 @@ public enum ShotMetadataBuilder {
                 values[.bracketValue] = ExifFormat.decimal(value, maxDecimals: bracket.kind == .whiteBalance ? 0 : 6)
             }
             values[.bracketGroup] = bracket.group.uuidString
+        }
+        // All lenses: the press every lens's photo shares, and the lens of this one by its zoom, as Zoom writes it.
+        if !movie, !isVideo, record.stack == nil, let lensSet = context.lensSet {
+            values[.lensSet] = lensSet.group.uuidString
+            if ExifFormat.isPositive(lensSet.zoom) {
+                values[.lensSetLens] = ExifFormat.decimal(lensSet.zoom)
+            }
         }
         if !movie, let stack = record.stack {
             let used = Swift.max(stack.framesUsed, 0)

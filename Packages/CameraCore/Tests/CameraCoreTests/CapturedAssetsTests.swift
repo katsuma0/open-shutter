@@ -199,6 +199,75 @@ final class CapturedAssetsTests: XCTestCase {
         XCTAssertEqual(restored.assets.last?.summary, "newer a")
     }
 
+    // MARK: - All lenses
+
+    func testLensSetFieldsRoundTripAndStayOutOfOtherRows() throws {
+        let set = "B5A1C2D3-0000-4000-8000-000000000001"
+        let original = list([
+            CapturedAsset(id: "wide", date: Date(timeIntervalSinceReferenceDate: 100), kind: .photo,
+                          summary: "1/120", lensSet: set, lens: "1\u{00D7}"),
+            CapturedAsset(id: "tele", date: Date(timeIntervalSinceReferenceDate: 100), kind: .photo,
+                          lensSet: set, lens: "4\u{00D7}"),
+            asset("plain", 50),
+        ])
+        let data = try original.encoded()
+        let restored = CapturedAssetList.decoded(from: data)
+        XCTAssertEqual(restored, original)
+        XCTAssertEqual(restored.assetsByID["tele"]?.lens, "4\u{00D7}")
+        XCTAssertEqual(restored.assetsByID["wide"]?.lensSet, set)
+        XCTAssertNil(restored.assetsByID["plain"]?.lensSet)
+        XCTAssertNil(restored.assetsByID["plain"]?.lens)
+        // A row of no set is written as before, without the two keys.
+        let root = try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let rows = try XCTUnwrap(root["assets"] as? [[String: Any]])
+        let keys = rows.map { Set($0.keys) }
+        XCTAssertEqual(keys.last, ["id", "date", "kind", "summary"])
+        XCTAssertEqual(keys.first, ["id", "date", "kind", "summary", "lensSet", "lens"])
+    }
+
+    func testOlderAndDamagedLensSetFieldsReadAsNone() {
+        let restored = decoded(#"""
+        {"assets": [
+          {"id": "old", "date": 300, "kind": "photo", "summary": "x"},
+          {"id": "empty", "date": 200, "kind": "photo", "lensSet": "", "lens": ""},
+          {"id": "odd", "date": 100, "kind": "photo", "lensSet": 7, "lens": ["4x"]}
+        ]}
+        """#)
+        XCTAssertEqual(restored.identifiers, ["old", "empty", "odd"])
+        for row in restored.assets {
+            XCTAssertNil(row.lensSet, row.id)
+            XCTAssertNil(row.lens, row.id)
+        }
+        XCTAssertEqual(restored.assets.first?.summary, "x")
+    }
+
+    func testLensSetsGroupEachPressInListOrder() {
+        let first = "set-1"
+        let second = "set-2"
+        let recorded = list(
+            [CapturedAsset(id: "a-wide", date: Date(timeIntervalSinceReferenceDate: 10), kind: .photo,
+                           lensSet: first, lens: "1\u{00D7}"),
+             CapturedAsset(id: "a-tele", date: Date(timeIntervalSinceReferenceDate: 10), kind: .photo,
+                           lensSet: first, lens: "4\u{00D7}")],
+            [asset("lone", 20)],
+            [CapturedAsset(id: "b-ultra", date: Date(timeIntervalSinceReferenceDate: 30), kind: .photo,
+                           lensSet: second, lens: ".5\u{00D7}"),
+             CapturedAsset(id: "b-wide", date: Date(timeIntervalSinceReferenceDate: 30), kind: .photo,
+                           lensSet: second, lens: "1\u{00D7}")])
+        let sets = recorded.lensSets
+        XCTAssertEqual(sets.count, 2)
+        // Within a press the later record comes first, as everywhere in the list.
+        XCTAssertEqual(sets[first], ["a-tele", "a-wide"])
+        XCTAssertEqual(sets[second], ["b-wide", "b-ultra"])
+        XCTAssertTrue(sets.values.allSatisfy { !$0.contains("lone") })
+
+        // A deleted photo leaves the rest of its set.
+        var forgotten = recorded
+        forgotten.forget(["a-tele"])
+        XCTAssertEqual(forgotten.lensSets[first], ["a-wide"])
+        XCTAssertTrue(CapturedAssetList().lensSets.isEmpty)
+    }
+
     func testDecodingAppliesTheCap() {
         let limit = CapturedAssetList.limit
         let rows = (0..<(limit + 2)).map { #"{"id":"r\#($0)","date":\#($0),"kind":"photo","summary":""}"# }

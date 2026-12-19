@@ -128,10 +128,24 @@ struct SettingsTextRow: View {
 }
 
 /// Why a tile is dimmed, in the two or three words it shows in place of its value. A tile that depends on another
-/// setting names that setting where it stands ("Sound off"); these are the reasons the phone itself gives.
+/// setting names that setting where it stands ("Sound off"); these are the reasons the phone itself gives, and the
+/// ones All lenses gives in several places.
 enum TileReason {
     /// The camera in use lacks it, as another lens or iPhone may not.
     static let notOnCamera = "Not on this camera"
+
+    /// What All lenses leaves out of its photos (RAW, Live Photo, depth, constant color, brackets) says this in
+    /// Settings, the quick settings, the top bar and the timer, so one setting reads the same wherever it rests.
+    static let offWithAllLenses = "Off with All lenses"
+
+    /// Why All lenses can't run, for its tiles in Settings and the quick settings: it needs Apple's combined camera,
+    /// which has only the back lenses, and PHOTO, whose plain photos are what it takes. nil where it can.
+    @MainActor
+    static func allLenses(_ model: CameraModel) -> String? {
+        if !model.allLensesOffered { return notOnCamera }
+        if model.settings.mode != .photo { return "Photo mode only" }
+        return model.capabilities.lens.isFront ? "Back camera only" : nil
+    }
 
     /// Every build compiles iOS 26 features, so only an older system or the camera can be the reason.
     static var fromIOS26: String {

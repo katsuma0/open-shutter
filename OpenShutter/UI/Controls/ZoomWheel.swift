@@ -198,9 +198,10 @@ final class ZoomWheelModel {
     }
 
     /// Zoom stays put while frames are captured or saved, as the viewfinder's pinch does, and the selfie camera has
-    /// no lens buttons to hold.
+    /// no lens buttons to hold. All lenses frames with its lens buttons alone.
     static func canAdjust(_ model: CameraModel) -> Bool {
         guard model.sessionState == .running, !model.capabilities.lens.isFront else { return false }
+        guard !model.allLensesActive else { return false }
         switch model.activity {
         case .idle, .countdown, .recording: return true
         case .capturing, .stacking, .saving: return false

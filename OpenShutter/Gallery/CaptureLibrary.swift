@@ -25,6 +25,9 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
     private(set) var list = CapturedAssetList()
     /// The stored rows by identifier, built once per change of the list, for the cells' badges.
     private(set) var entries: [String: CapturedAsset] = [:]
+    /// All lenses: each press's photos by its set, built with `entries`, so Keep finds the rest of a set without a
+    /// walk over the whole list.
+    private var lensSets: [String: [String]] = [:]
     private(set) var isLoaded = false
     /// The recorded assets the library shows now, oldest first (the newest is `last`). nil without read access or before the first fetch.
     private(set) var assets: AssetList?
@@ -88,6 +91,13 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
         entries[id]
     }
 
+    /// All lenses: the other lenses' photos of the press `id` came from, as the library shows them now, for Keep.
+    /// Empty for a photo from any other press, and once the rest of its set is gone: deleted, hidden, or not shared.
+    func otherLensPhotos(of id: String) -> [PHAsset] {
+        guard let set = entries[id]?.lensSet, let members = lensSets[set], let assets else { return [] }
+        return members.compactMap { other in other == id ? nil : assets.asset(id: other) }
+    }
+
     /// A fetch is under way, so `assets` may not hold the newest photo yet. Not observed: `assets` changes when it ends.
     var isFetching: Bool { fetchTask != nil }
 
@@ -139,12 +149,13 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
     // MARK: - Recording
 
     /// Keeps what the camera saved, so the gallery can list it later. Results that didn't reach Photos are left out.
+    /// An All lenses photo keeps its press and its lens, for Keep and the viewer's title.
     func record(_ results: [CaptureResult]) {
         add(results.compactMap { result in
             guard result.savedToLibrary, let id = result.assetIdentifier, !id.isEmpty else { return nil }
             return CapturedAsset(id: id, date: result.date,
                                  kind: CapturedAssetKind(rawValue: result.kind.rawValue) ?? .photo,
-                                 summary: result.summary)
+                                 summary: result.summary, lensSet: result.lensSet, lens: result.lens)
         })
     }
 
@@ -172,6 +183,7 @@ final class CaptureLibrary: NSObject, PHPhotoLibraryChangeObserver {
     private func setList(_ new: CapturedAssetList) {
         list = new
         entries = new.assetsByID
+        lensSets = new.lensSets
     }
 
     private func finishLoading(_ stored: CapturedAssetList?) {

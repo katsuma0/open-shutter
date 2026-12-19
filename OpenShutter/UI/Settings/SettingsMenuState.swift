@@ -88,7 +88,7 @@ enum SettingsSection: Hashable {
 enum SettingsItem: Hashable {
     case setup(Int)
     case aspect, format, quality, raw, resolution, processing
-    case livePhoto, depth, constantColor, lensCorrection, mirrorFront, silentShutter, fasterShooting
+    case livePhoto, depth, constantColor, lensCorrection, mirrorFront, silentShutter, fasterShooting, allLenses
     case location, photoDetails
     case focusRange, smoothFocus, faceFocus, tracking, magnifier, peaking, peakingColor, peakingLevel
     case slowestShutter, metering, faceExposure, apertureSpeed, lowLightBoost, toneMapping
@@ -107,7 +107,8 @@ enum SettingsItem: Hashable {
         switch self {
         case .setup: return .setups
         case .aspect, .format, .quality, .raw, .resolution, .processing: return .photo
-        case .livePhoto, .depth, .constantColor, .lensCorrection, .mirrorFront, .silentShutter, .fasterShooting:
+        case .livePhoto, .depth, .constantColor, .lensCorrection, .mirrorFront, .silentShutter, .fasterShooting,
+             .allLenses:
             return .capture
         case .location, .photoDetails: return .details
         case .focusRange, .smoothFocus, .faceFocus, .tracking: return .autofocus
@@ -148,7 +149,7 @@ enum SettingsItem: Hashable {
             return true
         case .resolution, .zoomTicks,
              .livePhoto, .depth, .constantColor, .lensCorrection, .mirrorFront, .silentShutter, .fasterShooting,
-             .location, .photoDetails,
+             .allLenses, .location, .photoDetails,
              .smoothFocus, .tracking,
              .lowLightBoost, .toneMapping, .nightAlign, .batterySaver, .longAlign,
              .level, .readout, .steadySign, .zebras, .falseColor,

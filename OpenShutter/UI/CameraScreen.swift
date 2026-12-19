@@ -1253,9 +1253,11 @@ private struct ShutterRow: View {
                                       label: model.isMacro ? "Macro, on" : "Macro", bounces: true) {
                         model.toggleMacro()
                     }
-                    .disabled(busy)
-                    .opacity(busy ? Theme.Dim.held : 1)
-                    .animation(Theme.snappy, value: busy)
+                    // All lenses takes every lens at once on auto, so macro rests while it runs.
+                    .disabled(busy || model.allLensesActive)
+                    .opacity(model.allLensesActive ? Theme.Dim.off : (busy ? Theme.Dim.held : 1))
+                    .accessibilityHint(model.allLensesActive ? "All lenses runs on auto." : "")
+                    .animation(Theme.snappy, value: busy || model.allLensesActive)
                 } else {
                     Color.clear.frame(width: ShutterSideButton.standardSize)
                 }
@@ -1409,9 +1411,11 @@ private struct BottomRow: View {
                                       label: model.isMacro ? "Macro, on" : "Macro", size: 44, bounces: true) {
                         model.toggleMacro()
                     }
-                    .disabled(busy)
-                    .opacity(busy ? Theme.Dim.held : 1)
-                    .animation(Theme.snappy, value: busy)
+                    // All lenses takes every lens at once on auto, so macro rests while it runs.
+                    .disabled(busy || model.allLensesActive)
+                    .opacity(model.allLensesActive ? Theme.Dim.off : (busy ? Theme.Dim.held : 1))
+                    .accessibilityHint(model.allLensesActive ? "All lenses runs on auto." : "")
+                    .animation(Theme.snappy, value: busy || model.allLensesActive)
                 }
                 Spacer(minLength: 0)
                 ShutterSideButton(symbol: "circle.grid.3x3.fill", isActive: model.isDrawerOpen,

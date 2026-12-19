@@ -56,11 +56,14 @@ private struct ManualFocusTiles: View {
         let peaks = display.peaking != .off
 
         SettingsTileSection(.manualFocus, notes: [Self.depthNote(caps: caps, settings: model.settings)]) {
-            // It enlarges the frame while the lens is focused by hand, which some cameras can't do.
+            // It enlarges the frame while the lens is focused by hand, which some cameras can't do, and All lenses
+            // doesn't: it runs on autofocus.
             SettingsChoiceTile(.magnifier, "Focus magnifier", options: FocusMagnifier.allCases, selection: magnifier,
                                title: \.title, tone: .of(magnifier, default: fresh.focusOptions.magnifier, off: .off),
                                detail: "Enlarges the frame while you focus by hand.",
-                               isEnabled: caps.supportsManualFocus, reason: TileReason.notOnCamera) { power in
+                               isEnabled: caps.supportsManualFocus,
+                               reason: model.allLensesActive ? TileReason.offWithAllLenses
+                                   : TileReason.notOnCamera) { power in
                 model.updateSettings { $0.focusOptions.magnifier = power }
             }
             SettingsChoiceTile(.peaking, "Focus peaking", options: PeakingMode.allCases, selection: display.peaking,

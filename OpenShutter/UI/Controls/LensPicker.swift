@@ -13,6 +13,9 @@ struct LensPicker: View {
     var rotation: Double = 0
     /// The zoom wheel stands in for the buttons.
     var isWheelOpen = false
+    /// All lenses: every lens takes the photo, so every button wears the active look, and the larger one is the lens
+    /// whose framing the preview shows. A tap only moves the preview there.
+    var allLit = false
     var onSelect: (LensPreset) -> Void
     /// The hold went through, then every move of the same finger: its horizontal travel in points, nil until it
     /// moves.
@@ -142,28 +145,30 @@ struct LensPicker: View {
 
     private func button(for preset: LensPreset) -> some View {
         let isActive = preset.id == activeID
+        let isLit = isActive || allLit
         let diameter = isActive ? Theme.controlSize : Theme.smallControlSize
-        let shown = isActive ? shownZoom(for: preset) : nil
-        let title = isActive ? shown.map { LensMath.zoomLabel($0, selected: true) } ?? preset.selectedLabel : preset.label
+        // All lenses' buttons name their lenses: the preview's zoom is only a framing, never a zoom of the photos.
+        let shown = isActive && !allLit ? shownZoom(for: preset) : nil
+        let title = isLit ? shown.map { LensMath.zoomLabel($0, selected: true) } ?? preset.selectedLabel : preset.label
         // One view whatever the button's role, changing only its values: the active role passes from button to
         // button under a finger dragging the wheel, and a change of view there would cancel the drag.
         return Text(title)
             // One size in both roles: the circle grows and the colour changes, so the figure itself stays put as
             // the role passes and doesn't jitter under a finger dragging the wheel.
             .font(.system(size: 12, weight: .semibold).monospacedDigit())
-            .foregroundStyle(isActive ? Theme.accent : Theme.primaryText)
+            .foregroundStyle(isLit ? Theme.accent : Theme.primaryText)
             .lineLimit(1)
             .minimumScaleFactor(0.6)
             .padding(.horizontal, 4)
             .contentTransition(.numericText())
-            .accentGlow(isActive)
+            .accentGlow(isLit)
             .uprightRotation(rotation)
             .frame(width: diameter, height: diameter)
             .cameraGlass(in: Circle())
             // A thin accent ring names the lens in use, as the yellow figure does, without a fill over the glass.
             .overlay {
                 Circle()
-                    .strokeBorder(Theme.accent.opacity(isActive ? 0.85 : 0), lineWidth: 0.75)
+                    .strokeBorder(Theme.accent.opacity(isLit ? 0.85 : 0), lineWidth: 0.75)
             }
             .frame(width: Self.hitSize, height: Self.hitSize)
             .contentShape(Rectangle())
@@ -198,6 +203,7 @@ struct LensPicker: View {
                 LensButtonAccessibility(
                     preset: preset,
                     isActive: isActive,
+                    allLit: allLit,
                     zoom: shown ?? preset.displayZoom,
                     onSelect: onSelect,
                     onNudge: onNudge,
@@ -219,10 +225,12 @@ struct LensPicker: View {
 }
 
 /// What VoiceOver gets for one lens button. The active one is the zoom control: swipes step the zoom along the
-/// wheel's ticks. The others are plain buttons that pick their lens.
+/// wheel's ticks. The others are plain buttons that pick their lens. With All lenses every button is a plain one
+/// that shows its lens's framing, and nothing zooms.
 private struct LensButtonAccessibility: View {
     let preset: LensPreset
     let isActive: Bool
+    let allLit: Bool
     /// The zoom the active button stands at.
     let zoom: Double
     let onSelect: (LensPreset) -> Void
@@ -230,7 +238,15 @@ private struct LensButtonAccessibility: View {
     let onZoomDial: () -> Void
 
     var body: some View {
-        if isActive {
+        if allLit {
+            Button {
+                onSelect(preset)
+            } label: {
+                Text(ZoomWheelModel.spokenZoom(preset.displayZoom) + " lens")
+            }
+            .accessibilityHint(Text("Shows what this lens takes. Every lens takes the photo."))
+            .accessibilityAddTraits(isActive ? [.isSelected] : [])
+        } else if isActive {
             Button {
                 onSelect(preset)
             } label: {

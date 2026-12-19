@@ -36,6 +36,13 @@ protocol CameraBackend: AnyObject {
     /// Switches lens if needed, then sets the zoom factor. Rebuilds capabilities and re-applies the last
     /// exposure, focus, white balance and device options requests.
     func select(_ preset: LensPreset) async
+    /// All lenses. On: in photo mode, on a phone whose capabilities list `allLenses`, the camera moves to Apple's
+    /// combined camera, which takes a photo with every back lens on each press, and the preview frames like the main
+    /// camera. Off: back to `lens`, at its zoom, like a lens change. `lens` is the lens the app is on, the one
+    /// `activeLensID` names while the combined camera runs. Returns whether the camera now runs as asked; it can't when
+    /// the combined camera can't deliver a photo from each lens here. Meanwhile `select` of a back lens only moves the
+    /// preview to that lens's framing, and makes it the lens to go back to.
+    func setAllLenses(_ on: Bool, lens: LensPreset) async -> Bool
     /// Zooms the active lens to a device zoom factor, clamped to capabilities.zoomRange. A positive `rampRate`
     /// (doublings per second, as AVCaptureDevice ramps) glides there; nil sets the factor at once.
     func setZoomFactor(_ factor: Double, rampRate: Double?)

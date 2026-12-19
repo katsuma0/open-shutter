@@ -299,7 +299,7 @@ extension CameraService {
     /// Session queue. Settings-level device preferences, plus the photo output setup that needs a
     /// reconfiguration. Runs after every lens and format change too, because both reset most of these.
     nonisolated func applyDeviceOptions() {
-        guard let device = activeCamera?.device, let options = deviceOptions else { return }
+        guard let device = activeCamera?.device, let options = photoOptions else { return }
         session.beginConfiguration()
         if Self.lockForChanges(device) {
             configure(device, with: options)

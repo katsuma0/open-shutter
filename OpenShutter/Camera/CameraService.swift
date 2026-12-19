@@ -25,6 +25,9 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
     @MainActor private let previewLayer: AVCaptureVideoPreviewLayer
     @MainActor private var rotationCoordinator: AVCaptureDevice.RotationCoordinator?
     @MainActor private var rotationObservations: [NSKeyValueObservation] = []
+    /// The device the session ran at the last snapshot. All lenses swaps the device without changing the lens it
+    /// reports, and the rotation coordinator belongs to the device.
+    @MainActor private var snapshotDeviceID: String?
     /// Degrees that level photos, movies and stacks, kept current by the rotation coordinator.
     @MainActor private var captureRotationAngle: CGFloat = 90
     @MainActor private var previewRotationAngle: CGFloat = 90
@@ -66,6 +69,8 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
 
     nonisolated(unsafe) var catalog: DeviceCatalog?
     nonisolated(unsafe) var activeCamera: DeviceCatalog.Camera?
+    /// All lenses: the lens and zoom the session goes back to, while the combined camera runs; nil otherwise.
+    nonisolated(unsafe) var allLensesHome: LensPreset?
     nonisolated(unsafe) var videoInput: AVCaptureDeviceInput?
     nonisolated(unsafe) var audioInput: AVCaptureDeviceInput?
     /// Only in the session while iOS 27 subject tracking is on: tracking needs a subscriber to run.
@@ -316,6 +321,15 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
         await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
             sessionQueue.async {
                 self.selectOnSession(preset) { done.resume() }
+            }
+        }
+    }
+
+    @MainActor func setAllLenses(_ on: Bool, lens: LensPreset) async -> Bool {
+        await withCheckedContinuation { (done: CheckedContinuation<Bool, Never>) in
+            sessionQueue.async {
+                let runs = self.setAllLensesOnSession(on, lens: lens)
+                self.publishSnapshot { done.resume(returning: runs == on) }
             }
         }
     }
@@ -818,7 +832,11 @@ extension CameraService {
             publishSnapshot(then: completion)
             return
         }
-        if camera.lens.id == activeCamera?.lens.id {
+        if allLensesHome != nil, !camera.lens.isFront, let member = catalog?.combined?.member(lensID: camera.lens.id) {
+            // All lenses keeps every lens taking its photo: the preview only moves to this lens's framing.
+            allLensesHome = preset
+            zoom(to: member.framingZoom, rate: Self.zoomRampRate)
+        } else if camera.lens.id == activeCamera?.lens.id {
             zoom(to: preset.zoomFactor, rate: Self.zoomRampRate)
         } else if stackJob == nil, !recorder.isRecording {
             switchCamera(to: camera, zoomFactor: preset.zoomFactor)
@@ -850,6 +868,10 @@ extension CameraService {
             // The new camera refused; put the old one back rather than leave the session empty.
             session.addInput(previous)
             videoInput = previous
+        }
+        // All lenses lasts exactly as long as the combined camera is the input.
+        if allLensesHome != nil, !runsCombinedCamera {
+            allLensesHome = nil
         }
         if case .video(let settings) = topology, let device = activeCamera?.device {
             applyVideoFormat(settings, device: device)
@@ -907,6 +929,64 @@ extension CameraService {
         refreshCapabilities()
     }
 
+    // MARK: All lenses
+
+    /// Session queue. On: the combined camera, framed like the main camera, with `lens` as the lens to go back to.
+    /// Off: back to `lens` at its zoom. Returns whether the combined camera runs afterwards.
+    nonisolated private func setAllLensesOnSession(_ on: Bool, lens: LensPreset) -> Bool {
+        guard on else {
+            leaveAllLenses(to: lens)
+            return allLensesHome != nil
+        }
+        guard let combined = catalog?.combined, case .photo = topology, stackJob == nil, !recorder.isRecording,
+              let home = catalog?.camera(id: lens.lensID), !home.lens.isFront else { return allLensesHome != nil }
+        guard allLensesHome == nil else {
+            allLensesHome = lens
+            return true
+        }
+        allLensesHome = lens
+        switchCamera(to: combined.camera, zoomFactor: combined.main.framingZoom)
+        // Only an output that delivers a photo from each lens, for this camera and format, can take them all. Without
+        // it the camera goes to the lens asked for, also when a refused swap has put the selfie camera back.
+        guard runsCombinedCamera, photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled else {
+            if activeCamera?.lens.id != home.lens.id {
+                switchCamera(to: home, zoomFactor: lens.zoomFactor)
+            }
+            return false
+        }
+        return true
+    }
+
+    /// Session queue. From the combined camera back to a physical lens, as a lens change does: `preset`'s lens, or
+    /// else the one All lenses goes back to.
+    nonisolated private func leaveAllLenses(to preset: LensPreset? = nil) {
+        guard let home = allLensesHome, let catalog else { return }
+        for target in [preset, home].compactMap({ $0 }) {
+            guard let camera = catalog.camera(id: target.lensID), !camera.lens.isFront else { continue }
+            switchCamera(to: camera, zoomFactor: target.zoomFactor)
+            return
+        }
+    }
+
+    /// Session queue: Apple's combined camera is the session's input.
+    nonisolated private var runsCombinedCamera: Bool {
+        guard let combined = catalog?.combined, let device = activeCamera?.device else { return false }
+        return device.uniqueID == combined.camera.device.uniqueID
+    }
+
+    /// Session queue: the device options as the photo output is set up for them. All lenses gives a plain photo from
+    /// each lens, so while the combined camera runs the output goes without RAW, Live Photo, depth and constant color.
+    nonisolated var photoOptions: DeviceOptions? {
+        guard var options = deviceOptions else { return nil }
+        if allLensesHome != nil {
+            options.rawFormat = .none
+            options.livePhoto = false
+            options.depth = false
+            options.constantColor = false
+        }
+        return options
+    }
+
     // MARK: Capabilities and publishing
 
     @discardableResult
@@ -941,6 +1021,10 @@ extension CameraService {
         // Apple gives no number for it anywhere; the session says on the phone itself.
         capabilities.maxCameraControls = session.supportsControls ? max(session.maxControlsCount, 0) : 0
         capabilities.activeVideo = activeVideo
+        capabilities.allLenses = catalog?.combined?.choices ?? []
+        if allLensesHome != nil {
+            capabilities.restrictToAllLenses()
+        }
         sessionCapabilities = capabilities
         return sessionCapabilities
     }
@@ -959,6 +1043,7 @@ extension CameraService {
             lenses: catalog?.lenses ?? [],
             presets: catalog?.presets ?? [],
             camera: activeCamera,
+            lensID: allLensesHome?.lensID ?? activeCamera?.lens.id,
             capabilities: activeCamera == nil ? nil : sessionCapabilities,
             state: state,
             forceState: forceState
@@ -978,9 +1063,12 @@ extension CameraService {
     @MainActor private func adopt(_ snapshot: SessionSnapshot) {
         lenses = snapshot.lenses
         lensPresets = snapshot.presets
-        let newID = snapshot.camera?.lens.id
-        let cameraChanged = newID != activeLensID || (rotationCoordinator == nil && newID != nil)
+        let newID = snapshot.lensID
+        let deviceID = snapshot.camera?.device.uniqueID
+        let cameraChanged = newID != activeLensID || deviceID != snapshotDeviceID
+            || (rotationCoordinator == nil && newID != nil)
         activeLensID = newID
+        snapshotDeviceID = deviceID
         if cameraChanged, let device = snapshot.camera?.device {
             installRotationCoordinator(for: device)
         } else {
@@ -1446,6 +1534,7 @@ extension CameraService {
             return
         }
         var request = request
+        let lensSet = allLensesPlan(for: &request, device: device)
         // Bayer RAW is only defined at zoom 1 (AVFoundation raises otherwise), so a zoomed RAW shot, or one taken
         // mid zoom ramp, keeps the processed photo instead.
         if request.rawFormat == .bayer, abs(device.videoZoomFactor - 1) > 0.001 || device.isRampingVideoZoom
@@ -1480,6 +1569,10 @@ extension CameraService {
             completion(.failure(error))
             return
         }
+        if lensSet != nil {
+            // One photo from each lens: the delegate hears about every one of them.
+            settings.virtualDeviceConstituentPhotoDeliveryEnabledDevices = device.constituentDevices
+        }
         // The output can take fewer frames than the bracket asked for; the files count the ones it took.
         if let bracket = settings as? AVCapturePhotoBracketSettings, var position = shot.record.context.bracket,
            position.kind == .exposure {
@@ -1498,6 +1591,7 @@ extension CameraService {
         let coordinator = PhotoCaptureCoordinator(
             request: request,
             shot: shot,
+            lensSet: lensSet,
             willCapture: { [weak self] in
                 guard let self else { return }
                 self.delegate?.cameraBackendWillCapture(self)
@@ -1515,6 +1609,25 @@ extension CameraService {
         )
         photoCoordinators[id] = coordinator
         photoOutput.capturePhoto(with: settings, delegate: coordinator)
+    }
+
+    /// Session queue. The lenses an All lenses press takes its photos with, or nil when this press takes one photo:
+    /// the request didn't ask, or the combined camera isn't running with a photo from each lens set up. An All lenses
+    /// request leaves out RAW, Live Photo, depth, constant color and brackets, as the model's already does.
+    nonisolated private func allLensesPlan(for request: inout PhotoRequest, device: AVCaptureDevice) -> LensSetPlan? {
+        guard request.allLenses else { return nil }
+        guard allLensesHome != nil, let combined = catalog?.combined, device.isVirtualDevice,
+              device.constituentDevices.count >= 2, photoOutput.isVirtualDeviceConstituentPhotoDeliveryEnabled else {
+            request.allLenses = false
+            return nil
+        }
+        request.takeWithAllLenses()
+        let members = combined.members.map { member in
+            LensSetPlan.Member(deviceType: member.deviceType,
+                               lens: LensRecord(member.lens, zoomFactor: 1, hasFlash: device.hasFlash),
+                               zoom: member.lens.relativeZoom)
+        }
+        return LensSetPlan(group: UUID(), members: members, mainDeviceType: combined.main.deviceType)
     }
 
     /// Session queue: the output has delivered everything for capture `id`, which the coordinator now crops and saves
@@ -1554,7 +1667,7 @@ extension CameraService {
     /// Control's controls). Puts back the speed features the change may have switched off, and prepares again.
     nonisolated func restorePhotoOutput() {
         guard case .photo = topology, !stackInProgress, session.outputs.contains(photoOutput) else { return }
-        if let options = deviceOptions, PhotoCaptureCoordinator.speedFeaturesLapsed(photoOutput, options: options) {
+        if let options = photoOptions, PhotoCaptureCoordinator.speedFeaturesLapsed(photoOutput, options: options) {
             session.beginConfiguration()
             PhotoCaptureCoordinator.configureOutput(photoOutput, options: options, capabilities: sessionCapabilities)
             session.commitConfiguration()
@@ -1606,6 +1719,8 @@ extension CameraService {
             completion(.failure(CameraError.busy))
             return
         }
+        // A stack needs the physical lens's manual exposure; the model ends All lenses before NIGHT anyway.
+        leaveAllLenses()
         guard let camera = activeCamera, session.isRunning, !session.isInterrupted, session.outputs.contains(videoDataOutput) else {
             completion(.failure(CameraError.captureFailed("The camera isn't running.")))
             return
@@ -2038,6 +2153,8 @@ extension CameraService {
             publishSnapshot(then: completion)
             return
         }
+        // The model ends All lenses before VIDEO; should a request come first, the physical lens records.
+        leaveAllLenses()
         applyVideoTopology(settings, audio: audio)
         publishSnapshot(then: completion)
     }
@@ -2420,6 +2537,8 @@ private struct SessionSnapshot: @unchecked Sendable {
     var lenses: [LensInfo]
     var presets: [LensPreset]
     var camera: DeviceCatalog.Camera?
+    /// The lens to report as active: the camera's own, or with All lenses the lens it goes back to.
+    var lensID: String?
     var capabilities: CameraCapabilities?
     var state: SessionState?
     var forceState: Bool

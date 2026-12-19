@@ -8,14 +8,14 @@ import CameraCore
 /// tap and the picture stays in view; the tile again folds it away. The dots button beside the shutter opens the
 /// panel, and the same button, a tap outside it or a swipe on it puts it away.
 ///
-/// It holds what a camera's Q menu holds and the camera has no one-tap place for: the timer, the file, white balance
-/// where PHOTO has no chip for it, metering, the night shot's tripod or hand, a scene's blend, processing, the setups,
-/// the silent shutter, the battery saver and the viewfinder's aids. Exposure, focus and white balance where a chip
-/// sets them stay on their chips. The shape is the top bar's, one tap away.
+/// It holds what a camera's Q menu holds and the camera has no one-tap place for: the timer, the file, All lenses,
+/// white balance where PHOTO has no chip for it, metering, the night shot's tripod or hand, a scene's blend,
+/// processing, the setups, the silent shutter, the battery saver and the viewfinder's aids. Exposure, focus and
+/// white balance where a chip sets them stay on their chips. The shape is the top bar's, one tap away.
 ///
 /// Each mode lists only what can work in it: a panel half full of dimmed tiles is mostly noise. What can't work for a
 /// moment (a stacked MANUAL shutter, a zoom without RAW, a phone without a silent shutter) still dims in place and says
-/// why on the tile.
+/// why on the tile. MANUAL, the other mode of single photos, lists All lenses dimmed, to say that it runs in PHOTO.
 struct QuickSettingsDrawer: View {
     @Bindable var model: CameraModel
     /// Set to show the timer sheet, which the camera screen presents.
@@ -131,6 +131,7 @@ struct QuickSettingsDrawer: View {
         let toggle: WritableKeyPath<CameraSettings, Bool>?
         switch item {
         case .silent: toggle = \.capture.silentShutter
+        case .allLenses: toggle = \.capture.allLenses
         case .batterySaver: toggle = \.display.dimDuringLongShots
         case .zebras: toggle = \.display.zebras
         case .falseColor: toggle = \.display.falseColor
@@ -161,15 +162,16 @@ struct QuickSettingsDrawer: View {
     private static func items(_ model: CameraModel) -> [QuickItem] {
         let mode = model.settings.mode
         let caps = model.capabilities
-        // RAW, the size, processing and the silent shutter belong to single photos.
+        // RAW, the size, All lenses, processing and the silent shutter belong to single photos.
         let photo = mode == .photo || mode == .manual
         var items: [QuickItem] = []
         // Video starts on the press and has a format of its own, in the top bar.
         if mode != .video { items += [.timer, .format] }
-        if photo { items += [.raw, .resolution] }
+        if photo { items += [.raw, .resolution, .allLenses] }
         // MANUAL, VIDEO and Manual night set white balance on their chip, and the night shot and the scenes keep it
-        // on auto or the scene's: PHOTO is where nothing else on the camera reaches it.
-        if mode == .photo, caps.supportsCustomWhiteBalance { items.append(.whiteBalance) }
+        // on auto or the scene's: PHOTO is where nothing else on the camera reaches it. All lenses runs it on auto,
+        // and its tile stays, dimmed, rather than move the ones after it.
+        if mode == .photo, caps.supportsCustomWhiteBalance || model.allLensesActive { items.append(.whiteBalance) }
         if caps.supportsMeteringArea { items.append(.metering) }
         if photo { items.append(.processing) }
         // The night shot plans its frames for a tripod or a hand; the scenes plan their own.
@@ -237,16 +239,22 @@ struct QuickSettingsDrawer: View {
             let isOn = raw != RawFormat.none
             // A MANUAL shutter past the hardware limit is shot as a stack, which saves no RAW.
             let stacked = mode == .manual && model.shutterIsStacked
+            // All lenses saves each lens's photo without RAW, and only in PHOTO, so never with a stack.
+            let allLenses = model.allLensesActive
             // The photo output leaves Bayer RAW out of zoomed shots, macro's among them. The strip still opens, so
             // RAW can be turned off.
-            let zoomed = !stacked && isOn && model.rawBlockedByZoom
-            // Lit only while RAW is saved, as the bar's Format face drops +RAW in a stack or a zoom.
+            let zoomed = !stacked && !allLenses && isOn && model.rawBlockedByZoom
+            // Lit only while RAW is saved, as the bar's Format face drops +RAW in a stack, a zoom or All lenses.
             var face = QuickTileContent(label: "RAW", spokenLabel: "RAW", value: raw.title,
-                                        tone: isOn && !stacked && !zoomed ? .set : .off)
+                                        tone: isOn && !stacked && !allLenses && !zoomed ? .set : .off)
             if stacked {
                 face.isEnabled = false
                 face.note = "Not in stacks"
                 face.hint = "Stacked exposures are saved without RAW."
+            } else if allLenses {
+                face.isEnabled = false
+                face.note = TileReason.offWithAllLenses
+                face.hint = "All lenses saves its photos without RAW."
             } else if zoomed {
                 // Macro keeps the 1x button lit, so "this zoom" would point at a lens that isn't the one running.
                 face.note = model.isMacro ? "Not in macro" : "Not at this zoom"
@@ -286,7 +294,11 @@ struct QuickSettingsDrawer: View {
 
         case .whiteBalance:
             var face = QuickTileContent(label: "WB", spokenLabel: "White balance", value: "Auto", tone: .auto)
-            if ControlHolder.of(.whiteBalance, model: model) == .person {
+            // The camera runs it on auto meanwhile (effectiveWhiteBalance), so the value already says Auto.
+            if model.allLensesActive {
+                face.isEnabled = false
+                face.hint = "All lenses runs on auto."
+            } else if ControlHolder.of(.whiteBalance, model: model) == .person {
                 let setting = model.effectiveWhiteBalance
                 face.tone = .set
                 if let preset = QuickChoices.whiteBalancePresets.first(where: { QuickChoices.matches($0, setting) }) {
@@ -370,6 +382,20 @@ struct QuickSettingsDrawer: View {
             }
             return face
 
+        case .allLenses:
+            let isOn = settings.capture.allLenses
+            // The same reasons as its tile in Settings: Apple's combined camera, a back lens and PHOTO.
+            let reason = TileReason.allLenses(model)
+            var face = QuickTileContent(label: "ALL LENSES", spokenLabel: "All lenses", value: isOn ? "On" : "Off",
+                                        tone: isOn && reason == nil ? .set : .off)
+            face.hint = "Each press takes a photo with every back lens. Keep the one you want in the gallery."
+            if let reason {
+                face.isEnabled = false
+                face.note = reason
+                face.spokenValue = "\(face.value), \(reason)"
+            }
+            return face
+
         case .batterySaver:
             let isOn = settings.display.dimDuringLongShots
             return QuickTileContent(label: "BATTERY SAVER", spokenLabel: "Battery saver", value: isOn ? "On" : "Off",
@@ -406,14 +432,14 @@ struct QuickSettingsDrawer: View {
 private let quickGridSpace = "quickSettingsGrid"
 
 private enum QuickItem: Hashable {
-    case timer, format, raw, resolution, whiteBalance, metering, processing, stability, blend, tracking
+    case timer, format, raw, resolution, allLenses, whiteBalance, metering, processing, stability, blend, tracking
     case setups, silent, batterySaver, histogram, zebras, peaking, falseColor
 
     /// VoiceOver can't see what tapped(_:) does with a tile: a switch flips and the size steps on the tap, and the
     /// rest open their values.
     var isSwitch: Bool {
         switch self {
-        case .silent, .batterySaver, .zebras, .falseColor, .tracking: return true
+        case .silent, .allLenses, .batterySaver, .zebras, .falseColor, .tracking: return true
         default: return false
         }
     }
@@ -583,7 +609,7 @@ private struct QuickTileValues: View {
                                    spokenTitle: "Save the current setup to")
             }
             .onDisappear { disarmSave?.cancel() }
-        case .resolution, .silent, .batterySaver, .zebras, .falseColor, .tracking:
+        case .resolution, .silent, .allLenses, .batterySaver, .zebras, .falseColor, .tracking:
             // A switch or the size changes on the tap itself.
             EmptyView()
         }

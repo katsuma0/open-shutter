@@ -562,6 +562,8 @@ enum PhotoInfoNames {
         case .bracketStep: return "Bracket step"
         case .bracketValue: return "Bracket value"
         case .bracketGroup: return "Bracket set"
+        case .lensSet: return "All lenses set"
+        case .lensSetLens: return "Lens in the set"
         case .blend: return "Blend"
         case .frameSeconds: return "Frame time"
         case .frameCount: return "Frames used"
@@ -609,7 +611,7 @@ enum PhotoInfoNames {
         case .meteringArea: readable = MeteringArea(rawValue: text)?.title
         case .bias: readable = number.map(evText)
         case .kelvin: readable = number.map { decimal($0, 0) + " K" }
-        case .zoom, .zoomFactor, .digitalGain: readable = number.map { decimal($0, 2) + "x" }
+        case .zoom, .zoomFactor, .digitalGain, .lensSetLens: readable = number.map { decimal($0, 2) + "x" }
         case .timer, .lightSeconds, .captureSeconds: readable = number.map(Formatting.compactDuration)
         case .frameSeconds: readable = number.flatMap(shutterText)
         case .noiseReduction: readable = number.map(Formatting.percent)

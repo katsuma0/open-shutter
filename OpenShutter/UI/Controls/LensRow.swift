@@ -81,13 +81,16 @@ private struct LensPickerSlot: View {
 
     var body: some View {
         let isFront = model.capabilities.lens.isFront
+        // All lenses has one button for each lens it takes a photo with, all of them lit.
+        let allLenses = model.allLensesActive
         LensPicker(
-            presets: model.backLensPresets,
+            presets: allLenses ? model.allLensesButtons : model.backLensPresets,
             activeID: model.activePresetID,
             displayZoom: model.readings.displayZoom,
             zoomTarget: model.zoomTarget,
             rotation: model.motion.iconRotationDegrees,
             isWheelOpen: wheel.isOpen,
+            allLit: allLenses,
             onSelect: { preset in
                 // Picking a lens says the zooming is done, on the dial or the wheel.
                 if model.activeDial == .zoom {

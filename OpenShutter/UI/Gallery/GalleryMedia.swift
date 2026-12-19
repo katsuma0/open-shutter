@@ -781,6 +781,15 @@ enum GalleryText {
         }
     }
 
+    /// "4x lens" for an All lenses photo's "4×", as VoiceOver names the lens buttons: the drawn sign would be read as
+    /// "times".
+    static func spokenLens(_ label: String) -> String {
+        var number = label.replacingOccurrences(of: "\u{00D7}", with: "")
+        if number.hasPrefix(".") { number = "0" + number }
+        guard let zoom = Double(number) else { return label }
+        return ZoomWheelModel.spokenZoom(zoom) + " lens"
+    }
+
     /// "Photo, today at 10:41", "Video, 12 seconds, today at 10:41". `detail` replaces the kind's name.
     static func spokenDescription(of asset: PHAsset, detail: String?) -> String {
         var parts = [detail ?? kindTitle(of: asset)]
