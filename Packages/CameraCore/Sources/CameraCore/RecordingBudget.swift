@@ -161,4 +161,21 @@ public enum RecordingBudget {
         let rest = minutes % 60
         return rest == 0 ? "\(hours) h" : "\(hours) h \(rest) min"
     }
+
+    /// text(secondsLeft:) in words, with the same rounding, for VoiceOver: "Full" alone doesn't say what is full.
+    public static func spokenText(secondsLeft: Double) -> String {
+        let seconds = min(secondsLeft, 9e15)
+        guard seconds >= 1 else { return "Storage full" }
+        let total = Formatting.clampedInt(seconds.rounded(.down))
+        if total < 60 { return counted(total, "second") }
+        let minutes = total / 60
+        if minutes < 60 { return counted(minutes, "minute") }
+        let hours = minutes / 60
+        let rest = minutes % 60
+        return rest == 0 ? counted(hours, "hour") : "\(counted(hours, "hour")) \(counted(rest, "minute"))"
+    }
+
+    private static func counted(_ count: Int, _ unit: String) -> String {
+        count == 1 ? "1 \(unit)" : "\(count) \(unit)s"
+    }
 }

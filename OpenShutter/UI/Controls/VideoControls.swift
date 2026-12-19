@@ -19,16 +19,22 @@ struct VideoControls: View {
         // dims this panel while filming, so it is only disabled here.
         let locked = model.activity.isBusy
         let isRecording = model.activity == .recording
+        let chips = Group {
+            VideoMenuChip(model: model, control: .codec, text: VideoText.codec(codec),
+                          label: "Codec", value: codec.title)
+            VideoMenuChip(model: model, control: .color, text: VideoText.color(video.colorMode),
+                          isActive: video.colorMode != .sdr, label: "Color", value: video.colorMode.title)
+            VideoMenuChip(model: model, control: .stabilization, text: VideoText.stabilization(stabilization),
+                          systemName: "figure.walk", label: "Stabilization", value: stabilization.title)
+            audioButton(video)
+        }
         GeometryReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
+            // The time left joins the row only where the whole row fits unscrolled: cut off at the screen's edge it
+            // reads wrong. Where it doesn't fit, the chips keep their scrolling row, and the top bar still shows the
+            // time beside the clock while filming.
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
-                    VideoMenuChip(model: model, control: .codec, text: VideoText.codec(codec),
-                                  label: "Codec", value: codec.title)
-                    VideoMenuChip(model: model, control: .color, text: VideoText.color(video.colorMode),
-                                  isActive: video.colorMode != .sdr, label: "Color", value: video.colorMode.title)
-                    VideoMenuChip(model: model, control: .stabilization, text: VideoText.stabilization(stabilization),
-                                  systemName: "figure.walk", label: "Stabilization", value: stabilization.title)
-                    audioButton(video)
+                    chips
                     // While filming the time left sits beside the clock in the top bar instead. Hidden rather than
                     // removed, so the chips don't move as a recording starts.
                     RecordingTimeLeftReadout(model: model)
@@ -38,6 +44,13 @@ struct VideoControls: View {
                 }
                 .padding(.horizontal, Theme.edge)
                 .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 8) {
+                        chips
+                    }
+                    .padding(.horizontal, Theme.edge)
+                    .frame(minWidth: proxy.size.width, minHeight: proxy.size.height)
+                }
             }
         }
         .frame(height: 44)
@@ -62,7 +75,7 @@ struct VideoControls: View {
 }
 
 /// The time left to record (CameraModel.recordingTimeLeft): a thin drive glyph and the time, quiet text that takes no
-/// taps. It reads that one value alone, so a new storage reading redraws only this. VIDEO's row ends with it, and
+/// taps. It reads that one value alone, so a new storage reading redraws only this. VIDEO's row ends with it where it fits, and
 /// while filming the top bar shows it beside the clock, where it turns orange under five minutes (warnsWhenLow).
 struct RecordingTimeLeftReadout: View {
     let model: CameraModel
@@ -82,8 +95,9 @@ struct RecordingTimeLeftReadout: View {
             .legibleShadow()
             .allowsHitTesting(false)
             .accessibilityElement(children: .ignore)
-            .accessibilityLabel(Text("Time left"))
-            .accessibilityValue(Text(left.text))
+            // The drive glyph is what says this is storage, and it isn't read out.
+            .accessibilityLabel(Text("Recording time left"))
+            .accessibilityValue(Text(left.spoken))
             .accessibilityAddTraits(.updatesFrequently)
         }
     }

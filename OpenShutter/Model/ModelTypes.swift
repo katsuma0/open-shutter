@@ -67,6 +67,8 @@ struct Toast: Equatable, Identifiable, Sendable {
 struct RecordingTimeLeft: Equatable, Sendable {
     /// "3 h 12 min", "52 min", "50 s", "Full".
     var text: String
+    /// The same in words for VoiceOver: "3 hours 12 minutes", "Storage full".
+    var spoken: String
     /// Under five minutes: beside the recording clock it turns orange.
     var isLow: Bool
 }

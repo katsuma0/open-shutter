@@ -1844,8 +1844,20 @@ final class CameraModel {
             // From the last reading rather than a new one, so the press starts at once. Under the reserve the movie
             // output would stop the moment it began.
             if let free = storage?.freeBytes, free < RecordingBudget.reserveBytes {
-                showToast("Not enough storage to record.", symbol: "internaldrive")
-                Haptics.warning()
+                // That reading can predate a camera stop or a movie whose save failed and was deleted, with space
+                // freed since: read again before saying no.
+                Task {
+                    let fresh = await backend.readStorage()
+                    storage = fresh
+                    updateTimeLeft()
+                    guard activity == .idle, backendRunning, canCapture, settings.mode == .video else { return }
+                    if let free = fresh.freeBytes, free < RecordingBudget.reserveBytes {
+                        showToast("Not enough storage to record.", symbol: "internaldrive")
+                        Haptics.warning()
+                    } else {
+                        startRecording()
+                    }
+                }
                 return
             }
             startRecording()
@@ -2658,6 +2670,7 @@ final class CameraModel {
         guard let seconds = RecordingBudget.secondsLeft(freeBytes: free, reserveBytes: RecordingBudget.reserveBytes,
                                                         bitsPerSecond: rate) else { return }
         let left = RecordingTimeLeft(text: RecordingBudget.text(secondsLeft: seconds),
+                                     spoken: RecordingBudget.spokenText(secondsLeft: seconds),
                                      isLow: seconds < RecordingBudget.warningSeconds)
         if left != recordingTimeLeft { recordingTimeLeft = left }
         // Not at none left, where the movie output is already ending the movie and says so itself.
@@ -2674,7 +2687,10 @@ final class CameraModel {
         Task { [weak self] in
             guard let self else { return }
             let status = await self.backend.readStorage()
-            guard let free = status.freeBytes, free < RecordingBudget.lowSpaceBytes, !self.lowStorageNoticeShown else {
+            // Not over another toast, such as the microphone notice that also comes once as the camera opens: it
+            // waits for a later camera start instead.
+            guard let free = status.freeBytes, free < RecordingBudget.lowSpaceBytes, !self.lowStorageNoticeShown,
+                  self.toast == nil else {
                 return
             }
             self.lowStorageNoticeShown = true

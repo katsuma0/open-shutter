@@ -55,6 +55,21 @@ final class BatteryWarningTests: XCTestCase {
         XCTAssertEqual(falling([0.3, -1, 0.2]), [nil, nil, 20])
     }
 
+    func testARestartKeepsWhatWasSaid() {
+        var warning = BatteryWarning()
+        XCTAssertNil(warning.update(level: 0.25, isCharging: false))
+        XCTAssertEqual(warning.update(level: 0.20, isCharging: false), 20)
+        // The gallery covers the camera, the gauge ticks up to 21%, and the camera comes back.
+        warning.restart()
+        XCTAssertNil(warning.update(level: 0.21, isCharging: false))
+        XCTAssertNil(warning.update(level: 0.20, isCharging: false))
+        XCTAssertEqual(warning.update(level: 0.10, isCharging: false), 10)
+        // Charged clear of a level while away: the first reading only sets the start, then 20% speaks again.
+        warning.restart()
+        XCTAssertNil(warning.update(level: 0.40, isCharging: false))
+        XCTAssertEqual(warning.update(level: 0.20, isCharging: false), 20)
+    }
+
     func testLevelsRoundToTheNearestPercent() {
         // UIDevice gives a Float, and 0.2 as a Float widened to a Double isn't quite 0.2.
         XCTAssertEqual(falling([0.21, Double(Float(0.2))]), [nil, 20])

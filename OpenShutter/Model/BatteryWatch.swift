@@ -13,10 +13,11 @@ final class BatteryWatch {
     private var warning = BatteryWarning()
     private var observers: [NSObjectProtocol] = []
 
-    /// Starting again after a stop begins afresh: the first reading only sets where the level starts.
+    /// Starting again after a stop: the first reading only sets where the level starts, and a gallery visit doesn't
+    /// bring back a warning already given.
     func start() {
         guard observers.isEmpty else { return }
-        warning = BatteryWarning()
+        warning.restart()
         UIDevice.current.isBatteryMonitoringEnabled = true
         let center = NotificationCenter.default
         // Plugging in counts as well as the level: no warning while the phone charges.

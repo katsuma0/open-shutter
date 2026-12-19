@@ -31,4 +31,10 @@ public struct BatteryWarning: Sendable {
         spoken.formUnion(reached)
         return lowest
     }
+
+    /// For monitoring that starts again after a stop: the next reading only sets where the level starts, and a level
+    /// already said stays said until the battery climbs clear of it.
+    public mutating func restart() {
+        lastPercent = nil
+    }
 }

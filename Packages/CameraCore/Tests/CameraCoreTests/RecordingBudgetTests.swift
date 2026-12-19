@@ -176,6 +176,26 @@ final class RecordingBudgetTests: XCTestCase {
                        8_000_000, accuracy: 1e-6)
     }
 
+    func testSpokenText() {
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 3 * 3600 + 12 * 60 + 59), "3 hours 12 minutes")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 3600 + 60), "1 hour 1 minute")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 2 * 3600 + 30), "2 hours")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 3599), "59 minutes")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 60), "1 minute")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 59.9), "59 seconds")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 1), "1 second")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: 0.9), "Storage full")
+        XCTAssertEqual(RecordingBudget.spokenText(secondsLeft: .nan), "Storage full")
+        XCTAssertNotEqual(RecordingBudget.spokenText(secondsLeft: .infinity), "Storage full")
+        // Changes exactly when the shown text does, so it redraws the readout no more often.
+        for seconds in stride(from: 0.0, through: 3 * 3600, by: 7.5) {
+            let next = seconds + 7.5
+            XCTAssertEqual(RecordingBudget.text(secondsLeft: seconds) == RecordingBudget.text(secondsLeft: next),
+                           RecordingBudget.spokenText(secondsLeft: seconds) == RecordingBudget.spokenText(secondsLeft: next),
+                           "\(seconds)")
+        }
+    }
+
     func testText() {
         XCTAssertEqual(RecordingBudget.text(secondsLeft: 3 * 3600 + 12 * 60), "3 h 12 min")
         XCTAssertEqual(RecordingBudget.text(secondsLeft: 3 * 3600 + 12 * 60 + 59), "3 h 12 min")
