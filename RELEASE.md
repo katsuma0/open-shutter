@@ -13,7 +13,7 @@ What App Store Connect asks for, filled in, and the steps only the owner can do.
 
 1. In Xcode, set the run destination to Any iOS Device (arm64), then Product, Archive.
 2. In the Organizer, Distribute App, App Store Connect, Upload.
-3. Each upload needs a higher build number. It's `CURRENT_PROJECT_VERSION` in the project, 1 now. The version the store shows is `MARKETING_VERSION`, 1.0.
+3. Each upload needs a higher build number. It's `CURRENT_PROJECT_VERSION` in the project, 1 now. The version the store shows is `MARKETING_VERSION`, 1.0. Both are set on each target, so change the app and OpenShutterWidgets together, or processing warns that the widget's version doesn't match.
 4. Try the build through TestFlight on your own phone before you submit it.
 
 ## The listing
@@ -45,6 +45,10 @@ Description:
 > It can't do everything Apple's camera does. Apple keeps its Night mode, Photographic Styles and Portrait rendering to itself, and manual exposure works on one lens at a time, so a lens change takes a beat. Long exposures plan for a tripod. Handheld works, but it won't beat Apple's on a shaky hand.
 >
 > It's made for iPhone 11 and later. The iPhone 18 Pro is the only one where it offers manual shutter speeds; on the others, long exposures are set as a duration.
+
+## Availability
+
+Under Pricing and Availability, turn off the Apple silicon Mac option and Apple Vision Pro. App Store Connect offers iPhone apps on both by default, whatever the project says, and this app is built around a phone's back lenses.
 
 ## App Privacy
 
