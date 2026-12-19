@@ -39,13 +39,16 @@ struct DeviceCatalog {
             position: .back
         ).devices
         let frontCandidates = AVCaptureDevice.DiscoverySession(
-            deviceTypes: [.builtInWideAngleCamera, .builtInTrueDepthCamera],
+            deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTrueDepthCamera],
             mediaType: .video,
             position: .front
         ).devices
-        // The plain front camera takes custom exposure; TrueDepth is only the fallback on hardware without one.
-        // Picked by type, because the order of a discovery session's devices isn't documented.
-        let front = frontCandidates.first { $0.deviceType == .builtInWideAngleCamera } ?? frontCandidates.first
+        // A plain front camera takes custom exposure, so the wide comes first, then the ultra wide that iPads with
+        // Center Stage have in its place; without it, App Review's iPad would find no front camera. TrueDepth is only
+        // the fallback. Picked by type, because the order of a discovery session's devices isn't documented.
+        let front = frontCandidates.first { $0.deviceType == .builtInWideAngleCamera }
+            ?? frontCandidates.first { $0.deviceType == .builtInUltraWideCamera }
+            ?? frontCandidates.first
 
         let measuredBack = back.map { device in
             (device: device, kind: kind(of: device), focal: equivalentFocalLength(of: device))
