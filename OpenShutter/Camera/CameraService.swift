@@ -146,6 +146,10 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
     /// How many white balance requests the session queue has taken (see `whiteBalanceRequestsSent`).
     nonisolated(unsafe) private var whiteBalanceRequestsApplied = 0
     nonisolated(unsafe) private var lastRuntimeRestart: CFTimeInterval?
+    /// A later restart is on its way for a camera a runtime error left stopped (scheduleRuntimeRetry).
+    nonisolated(unsafe) private var runtimeRetryPending = false
+    /// How many later restarts are left before the camera says to leave the app and come back.
+    nonisolated(unsafe) private var runtimeRetriesLeft = 3
     nonisolated(unsafe) private var readingsTimer: DispatchSourceTimer?
     nonisolated(unsafe) private var lastReadings: LiveReadings?
     nonisolated(unsafe) private var recordingTimer: DispatchSourceTimer?
@@ -608,6 +612,8 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
 extension CameraService {
     nonisolated private func startSession(settings: CameraSettings, audio: Bool, completion: @escaping @MainActor () -> Void) {
         wantsRunning = true
+        // Each start of the camera gets its own tries after a runtime error.
+        runtimeRetriesLeft = 3
         if catalog == nil {
             catalog = DeviceCatalog.discover()
         }
@@ -1259,21 +1265,52 @@ extension CameraService {
         let now = CACurrentMediaTime()
         let budgetFitted = code == .sessionHardwareCostOverage && !session.outputs.contains(videoDataOutput)
         if !session.isRunning, budgetFitted || (lastRuntimeRestart.map({ now - $0 > 5 }) ?? true) {
-            lastRuntimeRestart = now
-            session.startRunning()
-            if session.isRunning {
-                // A reset camera daemon forgets the device's settings, so every request goes back on.
-                reapplyDeviceState()
-                publishSnapshot()
-            }
+            restartAfterRuntimeError()
         }
         if session.isRunning {
             publishState(currentState())
+        } else if !scheduleRuntimeRetry() {
+            // Out of tries: waiting won't bring it back, and a new start of the camera does.
+            publishState(.failed("The camera couldn't restart. Leave the app and come back."))
         } else if code == .mediaServicesWereReset {
             publishState(.failed("The camera restarted. Try again in a moment."))
         } else {
             publishState(.failed(message ?? "The camera stopped unexpectedly."))
         }
+    }
+
+    nonisolated private func restartAfterRuntimeError() {
+        lastRuntimeRestart = CACurrentMediaTime()
+        session.startRunning()
+        if session.isRunning {
+            runtimeRetriesLeft = 3
+            // A reset camera daemon forgets the device's settings, so every request goes back on.
+            reapplyDeviceState()
+            publishSnapshot()
+        }
+    }
+
+    /// A restart that fails reports itself as another runtime error, inside the few seconds the handler waits between
+    /// restarts, and nothing else starts the camera until the app leaves the front. Without a later try the camera
+    /// would stay stopped under "Try again in a moment". Returns whether a try is on its way.
+    nonisolated private func scheduleRuntimeRetry() -> Bool {
+        if runtimeRetryPending { return true }
+        guard runtimeRetriesLeft > 0 else { return false }
+        runtimeRetryPending = true
+        runtimeRetriesLeft -= 1
+        let sinceLast = CACurrentMediaTime() - (lastRuntimeRestart ?? 0)
+        sessionQueue.asyncAfter(deadline: .now() + max(0, 5 - sinceLast) + 0.5) { [weak self] in
+            guard let self else { return }
+            self.runtimeRetryPending = false
+            // Not after a stop, and not while interrupted: the end of the interruption starts it again itself.
+            guard self.wantsRunning, !self.session.isRunning, !self.session.isInterrupted else { return }
+            self.restartAfterRuntimeError()
+            // A failed try posts its own runtime error, which says why and schedules the next one.
+            if self.session.isRunning {
+                self.publishState(self.currentState())
+            }
+        }
+        return true
     }
 
     nonisolated private func systemPressureChanged(_ level: AVCaptureDevice.SystemPressureState.Level) {
