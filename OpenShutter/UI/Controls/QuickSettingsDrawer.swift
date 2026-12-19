@@ -32,6 +32,8 @@ struct QuickSettingsDrawer: View {
 
     private static let columns = 4
     private static let spacing: CGFloat = 6
+    /// Everything but the rows at its tallest: the padding, the setups' two strips and the grabber.
+    private static let stripRoom: CGFloat = 140
 
     var body: some View {
         let items = Self.items(model)
@@ -39,9 +41,15 @@ struct QuickSettingsDrawer: View {
         let tileHeight = Self.tileHeight(rows: rows.count, room: room)
         // A tile that leaves with a change of mode or scene takes its values with it.
         let open = openItem.flatMap { items.contains($0) ? $0 : nil }
+        // On a screen too short for the whole grid and a strip, as on an iPhone SE with Display Zoom, the rows fold
+        // to the open tile's own while its values show, so the strip stays above the controls instead of under them.
+        let shownRows = open.map { item in
+            Self.fitsWithStrip(rows: rows.count, tileHeight: tileHeight, room: room)
+                ? rows : rows.filter { $0.contains(item) }
+        } ?? rows
         VStack(spacing: 8) {
             VStack(spacing: Self.spacing) {
-                ForEach(Array(rows.enumerated()), id: \.offset) { _, row in
+                ForEach(shownRows, id: \.self) { row in
                     HStack(spacing: Self.spacing) {
                         ForEach(row, id: \.self) { item in
                             QuickTile(face: Self.face(item, model: model), isOpen: open == item,
@@ -108,9 +116,13 @@ struct QuickSettingsDrawer: View {
     private static func tileHeight(rows: Int, room: CGFloat) -> CGFloat {
         let full = (52 * Theme.labelScale).rounded()
         guard rows > 0, full > 52 else { return full }
-        // Everything else at its tallest: the gaps between rows, the padding, the setups' two strips and the grabber.
-        let rest = CGFloat(rows - 1) * spacing + 140
+        let rest = CGFloat(rows - 1) * spacing + stripRoom
         return max(52, min(full, ((room - rest) / CGFloat(rows)).rounded(.down)))
+    }
+
+    /// Whether every row and the tallest strip fit above the controls.
+    private static func fitsWithStrip(rows: Int, tileHeight: CGFloat, room: CGFloat) -> Bool {
+        CGFloat(rows) * tileHeight + CGFloat(max(rows - 1, 0)) * spacing + stripRoom <= room
     }
 
     /// A switch flips and the size takes the other of its two; the rest open their values, and the same tile again
