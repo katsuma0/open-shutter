@@ -828,9 +828,11 @@ private struct StatusCard: View {
                     Text(detail)
                         .font(.subheadline)
                         .foregroundStyle(Theme.secondaryText)
-                        .multilineTextAlignment(.center)
                 }
             }
+            .multilineTextAlignment(.center)
+            // The card has only the picture's area: past this size the detail runs off it on the smallest phones.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .foregroundStyle(Theme.primaryText)
             .padding(.horizontal, 32)
             .frame(width: max(open.width, 0))
