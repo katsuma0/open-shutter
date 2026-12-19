@@ -66,6 +66,10 @@ struct TimerControls: View {
                     delayPresetButton(preset)
                 }
             }
+            // Five capsules share one row, so past this size "10s" and "30s" no longer fit and both read "1…".
+            // The Delay stepper under them keeps the full text size, and each capsule shows its value large on a
+            // long press.
+            .dynamicTypeSize(...DynamicTypeSize.accessibility1)
             Stepper(
                 label: { LabeledContent("Delay", value: TimerText.delay(schedule.delay)) },
                 onIncrement: schedule.delay < TimerOptions.delayRange.upperBound ? {
@@ -159,6 +163,8 @@ struct TimerControls: View {
             Text(title)
                 .font(.subheadline.weight(.semibold))
                 .monospacedDigit()
+                .lineLimit(1)
+                .minimumScaleFactor(0.8)
                 .foregroundStyle(selected ? Theme.onAccent : Color.primary)
                 .frame(maxWidth: .infinity)
                 .frame(height: 32)
@@ -168,6 +174,7 @@ struct TimerControls: View {
         }
         // Several buttons in one Form row: borderless keeps each tap on its own button.
         .buttonStyle(.borderless)
+        .accessibilityShowsLargeContentViewer()
         .accessibilityLabel(Text(preset <= 0 ? "Timer off" : title + " timer"))
         .accessibilityAddTraits(selected ? .isSelected : [])
     }
