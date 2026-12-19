@@ -105,7 +105,9 @@ private struct ManualFocusTiles: View {
     /// then (magnifierOffered). It goes by what the photo output is set up for: PNG and TIFF ask for no depth, and
     /// VIDEO takes the photo output out, so the magnifier works there.
     private static func depthNote(caps: CameraCapabilities, settings: CameraSettings) -> String? {
-        let holds = settings.mode != .video && DeviceOptions(settings: settings).depth && caps.depthSupported
+        // Not while All lenses runs: its photos take no depth, whatever the setting says.
+        let holds = settings.mode != .video && !caps.runsAllLenses && DeviceOptions(settings: settings).depth
+            && caps.depthSupported
         return holds ? "The magnifier is off while Depth is on." : nil
     }
 }

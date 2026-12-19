@@ -1958,6 +1958,9 @@ final class CameraModel {
     /// adds no picture to that.
     private var photosAllowAnotherShot: Bool {
         if settings.mode == .video { return photosInFlight == 0 }
+        // A press now would be built for the camera being left: one fused photo on the way on, a photo still without
+        // RAW or Live Photo on the way off.
+        if allLensesSyncing { return false }
         if photosInFlight > 0, !(pressTakesPlainPhoto && photoOutputReady) { return false }
         return photosInFlight + photosSaving < maxPhotosInFlight
     }
@@ -3738,8 +3741,9 @@ final class CameraModel {
     /// The lens whose framing the preview shows while All lenses runs. Only the preview: every lens takes its photo
     /// whichever one it is.
     @ObservationIgnored private var allLensesFramingID: String?
-    /// A move onto or off the combined camera is on its way.
-    @ObservationIgnored private var allLensesSyncing = false
+    /// A move onto or off the combined camera is on its way. Observed, as the shutter rests while it lasts
+    /// (photosAllowAnotherShot) and its button reads that as it draws.
+    private var allLensesSyncing = false
 
     /// The lens All lenses shows the framing of: the one picked last, else the main camera.
     private var allLensesFraming: AllLensesLens? {
@@ -3755,8 +3759,11 @@ final class CameraModel {
 
     /// All lenses is on and can run: PHOTO, a phone that offers it, and a back lens, the saved one or `lensID`.
     private func allLensesWanted(onLens lensID: String? = nil) -> Bool {
+        // The settings name no lens until one is picked (a fresh install, or Keep lens and zoom off). The lens that
+        // runs is the one to go by then, or All lenses would wait for a lens tap before it started.
         guard settings.capture.allLenses, settings.mode == .photo, allLensesOffered,
-              let lens = lenses.first(where: { $0.id == (lensID ?? settings.lensID) }) else { return false }
+              let lens = lenses.first(where: { $0.id == (lensID ?? settings.lensID ?? backend.activeLensID) })
+        else { return false }
         return !lens.isFront
     }
 
