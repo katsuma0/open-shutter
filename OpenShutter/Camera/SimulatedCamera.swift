@@ -691,6 +691,21 @@ final class SimulatedCamera: CameraBackend {
         return try await task.value
     }
 
+    /// The Mac's real free space. The simulated movie is small preview frames in H.264 whatever the settings ask for,
+    /// so its size would say nothing about theirs, and the time left stays on their nominal rate.
+    func readStorage() async -> StorageStatus {
+        let free = await Task.detached(priority: .utility) {
+            StorageStatus.freeBytes(at: FileManager.default.temporaryDirectory)
+        }.value
+        let seconds = recorder != nil ? max(CACurrentMediaTime() - recordingStart, 0) : 0
+        // As the real movie output does at minFreeDiskSpaceLimit: the movie ends by itself and is saved whole.
+        if recorder != nil, let free, free < RecordingBudget.reserveBytes {
+            beginFinishingRecording()
+            delegate?.cameraBackendRecordingDidStop(self, storageFull: true)
+        }
+        return StorageStatus(freeBytes: free, recordedSeconds: seconds)
+    }
+
     /// Stops feeding frames, then closes and saves the movie. nil when nothing is recording.
     @discardableResult
     private func beginFinishingRecording() -> Task<CaptureResult, Error>? {

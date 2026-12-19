@@ -18,6 +18,25 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
         return lock.withLock { elapsed(at: now) }
     }
 
+    /// Called on the output's delegate queue when a recording ends without stop() asking: the storage came down to
+    /// minFreeDiskSpaceLimit (storageFull), or an interruption cut it. Its file is finished and saved as after a stop.
+    var onStoppedBySystem: (@Sendable (_ storageFull: Bool) -> Void)? {
+        get { lock.withLock { stoppedHandler } }
+        set { lock.withLock { stoppedHandler = newValue } }
+    }
+
+    /// Where movies are written until Photos takes them, on the volume the free space is read for.
+    static var directory: URL {
+        URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+    }
+
+    /// Session queue. What the file in progress holds so far, as the output counts it; zeros while nothing records.
+    var progress: (bytes: Int64, seconds: Double) {
+        guard isRecording, output.isRecording else { return (0, 0) }
+        let seconds = output.recordedDuration.seconds
+        return (output.recordedFileSize, seconds.isFinite ? seconds : 0)
+    }
+
     /// Session queue, after `output` is in the session and the configuration is committed: codec, stabilization
     /// and iOS 27 low light noise reduction for the video connection, limited to what the output and connection
     /// report as available.
@@ -66,7 +85,7 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
         output.metadata = MovieMetadata.items(shot.movie(livePhoto: false))
 
         let name = "OpenShutter-\(UUID().uuidString).mov"
-        let url = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true).appendingPathComponent(name)
+        let url = Self.directory.appendingPathComponent(name)
         try? FileManager.default.removeItem(at: url)
         let backgroundTime = BackgroundTime()
         DispatchQueue.main.async {
@@ -85,6 +104,9 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
             startedAt = nil
             finishedDuration = 0
         }
+        // The output stops by itself with this much still free, which leaves room to write the end of the file and
+        // move it into Photos, so a full phone ends the movie whole instead of cutting it off.
+        output.minFreeDiskSpaceLimit = RecordingBudget.reserveBytes
         output.startRecording(to: url, recordingDelegate: self)
     }
 
@@ -118,18 +140,25 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
         let now = DispatchTime.now().uptimeNanoseconds
         // Matched by file name: the URL handed back may spell the temporary directory differently.
         let name = outputFileURL.lastPathComponent
+        var stoppedBySystem = false
         let recording = lock.withLock { () -> Recording? in
             if activeFile == name {
                 // Stopped by the system (interruption, full disk, time limit) rather than by stop().
                 finishedDuration = elapsed(at: now)
                 activeFile = nil
                 startedAt = nil
+                stoppedBySystem = true
             }
             return recordings.removeValue(forKey: name)
         }
         guard let recording else {
             try? FileManager.default.removeItem(at: outputFileURL)
             return
+        }
+        // Said before the file is saved, so the screen leaves recording at once instead of running a clock that
+        // stands still until the next tap.
+        if stoppedBySystem {
+            onStoppedBySystem?(Self.isStorageFull(error))
         }
         Task.detached(priority: .userInitiated) {
             let result = await Self.finish(file: outputFileURL, recording: recording, error: error)
@@ -184,6 +213,7 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
     /// Length of the last recording, shown until the next one starts.
     private var finishedDuration: TimeInterval = 0
     private var configuredCodec: VideoCodecChoice?
+    private var stoppedHandler: (@Sendable (Bool) -> Void)?
 
     /// Caller holds the lock.
     private func elapsed(at now: UInt64) -> TimeInterval {
@@ -343,7 +373,9 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
 
     /// Thumbnail and summary first, because saving moves the file into the library.
     private static func finish(file: URL, recording: Recording, error: Error?) async -> Result<CaptureResult, Error> {
-        if let error, !finishedCleanly(error) {
+        // A movie the full storage cut off still plays up to its last fragment (one every ten seconds by default),
+        // even where AVFoundation calls it unfinished, so Photos gets the chance to keep it before it is deleted.
+        if let error, !finishedCleanly(error), !isStorageFull(error) {
             try? FileManager.default.removeItem(at: file)
             return .failure(CameraError.captureFailed(reason(for: error)))
         }
@@ -361,10 +393,14 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
                 date: recording.date,
                 savedToLibrary: true
             ))
-        } catch {
+        } catch let saveError {
             // The app has no other place to show a clip, so a failed save would only leave it filling the disk.
             try? FileManager.default.removeItem(at: file)
-            return .failure(error)
+            // Photos can find too little in what a full storage left; then the full storage is the reason to give.
+            if let error, !finishedCleanly(error) {
+                return .failure(CameraError.captureFailed(reason(for: error)))
+            }
+            return .failure(saveError)
         }
     }
 
@@ -373,6 +409,13 @@ final class MovieRecorder: NSObject, AVCaptureFileOutputRecordingDelegate, @unch
     private static func finishedCleanly(_ error: Error) -> Bool {
         let value = (error as NSError).userInfo[AVErrorRecordingSuccessfullyFinishedKey]
         return (value as? NSNumber)?.boolValue ?? false
+    }
+
+    /// Reaching minFreeDiskSpaceLimit ends a recording with the disk full error, as a disk that really is full does.
+    private static func isStorageFull(_ error: Error?) -> Bool {
+        guard let error else { return false }
+        let nsError = error as NSError
+        return nsError.domain == AVFoundationErrorDomain && nsError.code == AVError.Code.diskFull.rawValue
     }
 
     private static func reason(for error: Error) -> String {

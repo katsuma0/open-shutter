@@ -73,6 +73,9 @@ final class CameraModel {
         }
     }
     private(set) var recordingDuration: TimeInterval = 0
+    /// VIDEO's time left to record at the format in use, from the newest storage reading (watchStorage). Kept between
+    /// readings and written only when its text or its warning changes, so the readouts redraw seldom and alone.
+    private(set) var recordingTimeLeft: RecordingTimeLeft?
     private(set) var lastCapture: CaptureResult?
     private(set) var recentCaptures: [CaptureResult] = []
     /// Each entry of recentCaptures' place in captureOrder, kept in step with it.
@@ -156,6 +159,15 @@ final class CameraModel {
     @ObservationIgnored private var reticleTask: Task<Void, Never>?
     @ObservationIgnored private var externalSyncTask: Task<Void, Never>?
     @ObservationIgnored private var microphoneNoticeShown = false
+    /// The newest storage reading, and the loop that takes them while VIDEO shows (watchStorage).
+    @ObservationIgnored private var storage: StorageStatus?
+    @ObservationIgnored private var storageTask: Task<Void, Never>?
+    /// Said once each: the last minute once a recording, a nearly full phone once a launch.
+    @ObservationIgnored private var lastMinuteNoticeShown = false
+    @ObservationIgnored private var lowStorageNoticeShown = false
+    /// The recording in progress ended by itself because the storage came down to the recorder's reserve.
+    @ObservationIgnored private var recordingStoppedFull = false
+    @ObservationIgnored private let battery = BatteryWatch()
     @ObservationIgnored private var lastBackPresetID: String?
     @ObservationIgnored private var adoptNextWhiteBalanceReading = false
     @ObservationIgnored private var bulbHoldActive = false
@@ -626,6 +638,8 @@ final class CameraModel {
             locationProvider.setEnabled(false)
             backend.stop()
             backendRunning = false
+            watchStorage()
+            battery.stop()
         } else if pausedForGallery, !isReviewPresented {
             pausedForGallery = false
             guard hasStarted, !inBackground, authorization == .authorized, !backendRunning else { return }
@@ -718,6 +732,9 @@ final class CameraModel {
         mirrorHaptics()
         mirrorLook()
         dimmer.onChange = { [weak self] _ in self?.dimmingDidChange() }
+        battery.onWarning = { [weak self] level in
+            self?.showToast("Battery at \(level)%.", symbol: "battery.25percent")
+        }
     }
 
     // MARK: - Lifecycle
@@ -764,6 +781,8 @@ final class CameraModel {
         locationProvider.setEnabled(false)
         backend.stop()
         backendRunning = false
+        watchStorage()
+        battery.stop()
         dimmer.restore()
         spoken.stop()
     }
@@ -789,6 +808,8 @@ final class CameraModel {
         inBackground = true
         spoken.stop()
         setMagnified(false)
+        // Also with the camera already paused under the gallery: the readings are for the screen in front.
+        battery.stop()
         guard backendRunning else { return }
         // The scene in front of the lens will have changed by the time the app comes back.
         releaseLock()
@@ -813,6 +834,7 @@ final class CameraModel {
         locationProvider.setEnabled(false)
         backend.stop()
         backendRunning = false
+        watchStorage()
     }
 
     func requestCameraAccess() async {
@@ -855,6 +877,11 @@ final class CameraModel {
         refreshSteadyStatus()
         updateDimming()
         updateGalleryPause()
+        // Storage readings come every 2 s while a movie records and every 30 s otherwise, and a recording that starts
+        // or ends brings one at once.
+        if (old == .recording) != (activity == .recording) {
+            watchStorage()
+        }
         // The Camera Control's controls dim while a shot runs and the mode can't change, and come back after.
         applyCameraControls()
         // The camera is free again: a lens button's swap parked behind the shot, a recording, a cancelled countdown or
@@ -916,6 +943,9 @@ final class CameraModel {
         }
         motionMonitor.start()
         locationProvider.setEnabled(settings.capture.saveLocation)
+        watchStorage()
+        battery.start()
+        noteStorageAlmostFull()
         // A lens or zoom asked for while the start was bringing the camera back to its lens.
         replayParkedLensChange()
     }
@@ -1811,6 +1841,13 @@ final class CameraModel {
         }
         if photosAccessBlocksShot() { return }
         if settings.mode == .video {
+            // From the last reading rather than a new one, so the press starts at once. Under the reserve the movie
+            // output would stop the moment it began.
+            if let free = storage?.freeBytes, free < RecordingBudget.reserveBytes {
+                showToast("Not enough storage to record.", symbol: "internaldrive")
+                Haptics.warning()
+                return
+            }
             startRecording()
             return
         }
@@ -2345,6 +2382,8 @@ final class CameraModel {
     }
 
     private func startRecording() {
+        lastMinuteNoticeShown = false
+        recordingStoppedFull = false
         activity = .recording
         recordingDuration = 0
         let request = VideoRequest(settings: settings.video, location: currentLocation, shot: shotContext())
@@ -2361,10 +2400,15 @@ final class CameraModel {
     private func stopRecording() {
         guard activity == .recording else { return }
         activity = .saving
+        let storageFull = recordingStoppedFull
         Task {
             do {
                 let result = try await backend.stopRecording()
                 handle([result])
+                // The storage ended the movie, but it is whole and in Photos: news rather than an error.
+                if storageFull, result.savedToLibrary {
+                    showToast("Storage is full. The video was saved.", symbol: "internaldrive")
+                }
             } catch {
                 report(error)
             }
@@ -2575,6 +2619,69 @@ final class CameraModel {
         }
     }
 
+    // MARK: - Storage
+
+    /// Reads the storage at once, then every 30 s while VIDEO shows and the camera runs, every 2 s while a movie
+    /// records. Called wherever one of those changes; outside VIDEO, or with the camera stopped, it only ends the loop.
+    private func watchStorage() {
+        storageTask?.cancel()
+        storageTask = nil
+        guard settings.mode == .video, backendRunning else { return }
+        storageTask = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled {
+                let status = await self.backend.readStorage()
+                guard !Task.isCancelled else { return }
+                self.storage = status
+                self.updateTimeLeft()
+                let seconds: UInt64 = self.activity == .recording ? 2 : 30
+                try? await Task.sleep(nanoseconds: seconds * 1_000_000_000)
+            }
+        }
+    }
+
+    /// The time left from the newest reading, for the format this lens records and the codec the movie falls back
+    /// to (MovieRecorder). While a movie records, what its file really takes over from the nominal rate.
+    private func updateTimeLeft() {
+        guard let storage, let free = storage.freeBytes else { return }
+        var video = recordedVideo
+        let codecs = capabilities.videoCodecs
+        if !codecs.isEmpty {
+            video.codec = [video.codec, .hevc, .h264].first(where: codecs.contains) ?? video.codec
+        }
+        let recording = activity == .recording
+        var rate = RecordingBudget.nominalBitsPerSecond(for: video)
+        if recording {
+            rate = RecordingBudget.blendedBitsPerSecond(nominal: rate, bytesWritten: storage.recordedBytes,
+                                                        secondsRecorded: storage.recordedSeconds)
+        }
+        guard let seconds = RecordingBudget.secondsLeft(freeBytes: free, reserveBytes: RecordingBudget.reserveBytes,
+                                                        bitsPerSecond: rate) else { return }
+        let left = RecordingTimeLeft(text: RecordingBudget.text(secondsLeft: seconds),
+                                     isLow: seconds < RecordingBudget.warningSeconds)
+        if left != recordingTimeLeft { recordingTimeLeft = left }
+        // Not at none left, where the movie output is already ending the movie and says so itself.
+        if recording, seconds > 0, seconds <= RecordingBudget.lastMinuteSeconds, !lastMinuteNoticeShown {
+            lastMinuteNoticeShown = true
+            showToast("1 min of storage left.", symbol: "internaldrive")
+        }
+    }
+
+    /// Once a launch, as the camera opens or comes back to the front, in every mode: a photo needs room too, and a
+    /// full phone only says so once the shot is taken and can't be saved.
+    private func noteStorageAlmostFull() {
+        guard !lowStorageNoticeShown else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let status = await self.backend.readStorage()
+            guard let free = status.freeBytes, free < RecordingBudget.lowSpaceBytes, !self.lowStorageNoticeShown else {
+                return
+            }
+            self.lowStorageNoticeShown = true
+            self.showToast("Storage is almost full.", symbol: "internaldrive")
+        }
+    }
+
     // MARK: - Settings
 
     /// Mutates settings, saves them, and re-applies whatever changed to the backend. The interface options only
@@ -2614,6 +2721,12 @@ final class CameraModel {
         // Outside reapply, which stops early for a mode change: these follow whatever else changed with them.
         if old.controls != next.controls {
             mirrorHaptics()
+        }
+        // Storage readings run while VIDEO shows, and its time left follows the format and the sound at once.
+        if old.mode != next.mode {
+            watchStorage()
+        } else if next.mode == .video, old.video != next.video {
+            updateTimeLeft()
         }
         if old.appearance != next.appearance || old.accessibility != next.accessibility {
             mirrorLook()
@@ -3975,6 +4088,8 @@ extension CameraModel: CameraBackendDelegate {
         refreshSteadyStatus()
         // Another lens can cap the processing a photo asks for.
         preparePhotos()
+        // The format VIDEO records, and with it the time left, follows what this lens has.
+        if settings.mode == .video { updateTimeLeft() }
     }
 
     func cameraBackend(_ backend: CameraBackend, didUpdateReadings readings: LiveReadings) {
@@ -4033,6 +4148,13 @@ extension CameraModel: CameraBackendDelegate {
 
     func cameraBackend(_ backend: CameraBackend, didUpdateRecordingDuration duration: TimeInterval) {
         recordingDuration = duration
+    }
+
+    func cameraBackendRecordingDidStop(_ backend: CameraBackend, storageFull: Bool) {
+        // Saved and shown as after a tap on the shutter, instead of a clock that stands still until the next one.
+        guard activity == .recording else { return }
+        recordingStoppedFull = storageFull
+        stopRecording()
     }
 
     func cameraBackend(_ backend: CameraBackend, didReceiveControl change: CameraControlChange) {

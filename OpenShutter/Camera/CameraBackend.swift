@@ -77,6 +77,9 @@ protocol CameraBackend: AnyObject {
     func configureForPhoto() async
     func startRecording(_ request: VideoRequest) async throws
     func stopRecording() async throws -> CaptureResult
+    /// Free space where movies are written and, while one records, how far its file has got. The free space comes
+    /// from the file system, which can take a moment, so it is read away from the main actor.
+    func readStorage() async -> StorageStatus
 
     /// iOS 18 Camera Control (the side button on iPhone 16 and later). No-op where unsupported.
     func configureCameraControls(_ state: CameraControlState)
@@ -97,6 +100,10 @@ protocol CameraBackendDelegate: AnyObject {
     /// wait isn't.
     func cameraBackend(_ backend: CameraBackend, photoReadinessDidChange isReady: Bool, waitsLong: Bool)
     func cameraBackend(_ backend: CameraBackend, didUpdateRecordingDuration duration: TimeInterval)
+    /// A recording ended without stopRecording asking: the storage came down to the reserve the recorder keeps
+    /// (storageFull), or an interruption cut it. Its movie is still finished and saved, and stopRecording hands it
+    /// over as after a stop.
+    func cameraBackendRecordingDidStop(_ backend: CameraBackend, storageFull: Bool)
     func cameraBackend(_ backend: CameraBackend, didReceiveControl change: CameraControlChange)
     /// The Camera Control overlay is taking the screen; hide busy UI while it shows.
     func cameraBackend(_ backend: CameraBackend, controlsFullscreenDidChange isFullscreen: Bool)

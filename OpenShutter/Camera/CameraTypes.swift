@@ -425,6 +425,22 @@ struct VideoRequest: Sendable {
     var shot: ShotContext? = nil
 }
 
+/// Free space where movies are written, and how far the recording in progress has got, for the time left.
+struct StorageStatus: Equatable, Sendable {
+    /// Bytes free for something the person asked for, which counts what iOS can clear by itself to make room. nil
+    /// when the volume didn't say.
+    var freeBytes: Int64?
+    /// What the recording in progress has written so far; zero while nothing records.
+    var recordedBytes: Int64 = 0
+    var recordedSeconds: Double = 0
+
+    /// A file system call that can take a moment, so it runs off the main actor and off the session queue.
+    static func freeBytes(at directory: URL) -> Int64? {
+        let values = try? directory.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey])
+        return values?.volumeAvailableCapacityForImportantUsage
+    }
+}
+
 struct CaptureResult: @unchecked Sendable, Identifiable {
     enum Kind: String, Sendable {
         case photo, raw, bracket, stack, video

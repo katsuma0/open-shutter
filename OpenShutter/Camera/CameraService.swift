@@ -209,6 +209,12 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
                 self.delegate?.cameraBackendControlsDidBecomeActive(self)
             }
         }
+        recorder.onStoppedBySystem = { [weak self] storageFull in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.delegate?.cameraBackendRecordingDidStop(self, storageFull: storageFull)
+            }
+        }
         appActiveObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
         ) { [weak self] _ in
@@ -568,6 +574,23 @@ final class CameraService: NSObject, CameraBackend, @unchecked Sendable {
                 waiter.resume(throwing: CameraError.saveFailed("The movie didn't finish writing."))
             }
         }
+    }
+
+    @MainActor func readStorage() async -> StorageStatus {
+        // The file's progress comes from the session queue only while a movie records, when nothing reconfigures
+        // the session; a reading on entering VIDEO doesn't wait for the new format to be set up.
+        var progress: (bytes: Int64, seconds: Double) = (0, 0)
+        if recordingActive {
+            progress = await withCheckedContinuation { (done: CheckedContinuation<(bytes: Int64, seconds: Double), Never>) in
+                sessionQueue.async {
+                    done.resume(returning: self.recorder.progress)
+                }
+            }
+        }
+        let free = await Task.detached(priority: .utility) {
+            StorageStatus.freeBytes(at: MovieRecorder.directory)
+        }.value
+        return StorageStatus(freeBytes: free, recordedBytes: progress.bytes, recordedSeconds: progress.seconds)
     }
 
     // MARK: - Camera Control

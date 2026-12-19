@@ -63,6 +63,14 @@ struct Toast: Equatable, Identifiable, Sendable {
     var symbol: String?
 }
 
+/// VIDEO's time left to record, as the readouts show it.
+struct RecordingTimeLeft: Equatable, Sendable {
+    /// "3 h 12 min", "52 min", "50 s", "Full".
+    var text: String
+    /// Under five minutes: beside the recording clock it turns orange.
+    var isLow: Bool
+}
+
 /// Device attitude, derived from CoreMotion gravity.
 struct MotionState: Equatable, Sendable {
     /// Degrees, see CameraCore.LevelMath.rollDegrees.

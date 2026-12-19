@@ -46,6 +46,13 @@ struct TopBar: View {
             if isRecording {
                 RecordingCapsule(model: model)
                     .accessibilitySortPriority(Double(BarSlots.count - BarSlots.recording.lowerBound))
+                    // Just past the capsule's end and outside the red, over slots that stay empty while filming.
+                    // Its own view, so a new reading doesn't redraw the clock, nor the clock's ticks the time left.
+                    .overlay(alignment: .trailing) {
+                        RecordingTimeLeftReadout(model: model, warnsWhenLow: true)
+                            .alignmentGuide(.trailing) { $0[.leading] - 8 }
+                            .accessibilitySortPriority(Double(BarSlots.count - BarSlots.recording.upperBound))
+                    }
                     .transition(.opacity.combined(with: .scale(scale: 0.9)))
                     .layoutValue(key: BarSlot.self, value: BarSlots.recording)
             }
